@@ -91,6 +91,30 @@ RESULT: all 24 gated Layer III vectors >= 96 dB PSNR and <= 2 LSB peak
 not meaningfully decode (output overlaps the reference for less than half its
 samples); it is not counted as a failure.
 
+## Partial output
+
+`run_conformance.sh --partial` checks decoding into output buffers smaller than
+an MP3 frame instead of accuracy. It builds the `partial` tool with
+AddressSanitizer and UndefinedBehaviorSanitizer (into `build-partial/`) and,
+for every Layer III vector, decodes with buffers of 32 frames (the minimum, one
+polyphase synthesis time step), 33, 100 and 32 frames short of an MP3 frame,
+plus a 33-frame buffer fed 37 input bytes at a time. Each must be
+byte-identical to the decode with a whole-frame buffer, fed the same way. Every
+decode drains the last frame's pending output with a null input.
+
+```text
+VECTOR                                       RESULT
+l3-compl.bit                                 samples=248832 spf=1152 | PASS
+l3-nonstandard-id3v2-only.bit                | EMPTY
+...
+RESULT: all 29 compared Layer III vectors byte-identical with small output buffers (8 skipped: no audio or rejected)
+```
+
+`EMPTY` (the whole-frame decode produced no audio) and `REJECTED` (it returned
+a fatal decoder error) are skipped. Anything else that does not end in `PASS`,
+including a crash, a sanitizer report, a timeout or any nonzero exit, fails the
+run, and so does a run in which no vector was compared.
+
 ## Diagnostics
 
 If a gated vector drops below the threshold, `analyze` reports where the error
@@ -109,7 +133,8 @@ of the gate.
 
 ## CI
 
-The `conformance` job in `.github/workflows/ci.yml` runs the gate on every push.
+The `conformance` job in `.github/workflows/ci.yml` runs the gate on every push,
+and the `conformance-partial` job runs the partial-output check.
 It caches the ~3 MB vector set keyed on the pinned `MINIMP3_REF` commit (read
 from the script so the key cannot drift from what gets checked out), so only a
 ref bump re-fetches.

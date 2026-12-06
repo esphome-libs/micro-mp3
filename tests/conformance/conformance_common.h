@@ -12,18 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/* Shared helpers for the MP3 conformance prototype tools (conformance, analyze):
- * file slurping, little-endian sample reads, and whole-bitstream decode. Kept in
- * one place so the two tools cannot drift apart.
+/* Shared helpers for the MP3 conformance prototype tools (conformance, analyze,
+ * partial): file slurping, little-endian sample reads, and whole-bitstream
+ * decode. Kept in one place so the tools cannot drift apart.
  */
 
 #pragma once
 
 #include "micro_mp3/mp3_decoder.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <vector>
 
 namespace conformance {
@@ -60,20 +62,40 @@ struct DecodeInfo {
 // Decode the whole bitstream into an interleaved int16 buffer, recovering from
 // bad frames (advancing past them) the way a streaming caller would. Returns
 // false on a fatal (non-recoverable) decoder error.
+//
+// output_frames sizes the output buffer in frames (0 = the recommended
+// MP3_MIN_OUTPUT_BUFFER_BYTES, a whole MP3 frame); a smaller buffer receives each
+// MP3 frame across several calls. chunk caps the input bytes offered per call
+// (the window grows while a partial frame needs more). After the input runs out,
+// pending output is drained with a null input.
 inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_t>& pcm,
-                       DecodeInfo& info) {
+                       DecodeInfo& info, size_t output_frames = 0, size_t chunk = SIZE_MAX) {
     micro_mp3::Mp3Decoder decoder;
-    std::vector<int16_t> scratch(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+
+    // Allocated at exactly the size passed to decode(), so ASan traps any write
+    // past it
+    std::unique_ptr<int16_t[]> scratch;
+    size_t scratch_bytes = 0;
+    auto size_output = [&](uint8_t channels) {
+        scratch_bytes = (output_frames == 0)
+                            ? micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES
+                            : output_frames * (channels ? channels : 2) * sizeof(int16_t);
+        scratch.reset(new int16_t[scratch_bytes / sizeof(int16_t)]);
+    };
+    size_output(0);
 
     const uint8_t* ptr = bitstream.data();
     size_t remaining = bitstream.size();
+    size_t window = chunk;
 
-    while (remaining > 0) {
+    while (remaining > 0 || decoder.get_pending_samples() > 0) {
+        const size_t avail = std::min(window, remaining);
         size_t consumed = 0;
         size_t samples = 0;
         const micro_mp3::Mp3Result result =
-            decoder.decode(ptr, remaining, reinterpret_cast<uint8_t*>(scratch.data()),
-                           scratch.size() * sizeof(int16_t), consumed, samples);
+            decoder.decode(avail > 0 ? ptr : nullptr, avail,
+                           reinterpret_cast<uint8_t*>(scratch.get()), scratch_bytes, consumed,
+                           samples);
 
         // MP3_STREAM_INFO_READY (initial probe) and MP3_STREAM_INFO_CHANGED (a
         // mid-stream sample-rate / channel / version switch) are both reported
@@ -86,6 +108,7 @@ inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_
             result == micro_mp3::MP3_STREAM_INFO_CHANGED) {
             info.sample_rate = decoder.get_sample_rate();
             info.channels = decoder.get_channels();
+            size_output(info.channels);
             ptr += consumed;
             remaining -= consumed;
             continue;  // no PCM on this call
@@ -108,14 +131,19 @@ inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_
 
         if (samples > 0) {
             const size_t n = samples * (info.channels ? info.channels : 1);
-            pcm.insert(pcm.end(), scratch.data(), scratch.data() + n);
+            pcm.insert(pcm.end(), scratch.get(), scratch.get() + n);
         }
 
         ptr += consumed;
         remaining -= consumed;
 
         if (consumed == 0 && samples == 0) {
-            break;  // need more data / end of stream
+            if (avail == remaining) {
+                break;  // need more data / end of stream
+            }
+            window += chunk;  // a partial frame needs more of the input
+        } else {
+            window = chunk;
         }
     }
 

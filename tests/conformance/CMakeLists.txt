@@ -31,12 +31,18 @@ target_link_libraries(conformance PRIVATE micro_mp3)
 add_executable(analyze analyze.cpp)
 target_link_libraries(analyze PRIVATE micro_mp3)
 
-target_compile_options(conformance PRIVATE
-    -Wall
-    -Wextra
-    -Wpedantic
-    -Wshadow
-    -Wconversion
-    -Wsign-conversion
-    $<$<BOOL:${ENABLE_WERROR}>:-Werror>
-)
+# Small-output-buffer check (run_conformance.sh --partial)
+add_executable(partial partial.cpp)
+target_link_libraries(partial PRIVATE micro_mp3)
+
+foreach(tool conformance partial)
+    target_compile_options(${tool} PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wshadow
+        -Wconversion
+        -Wsign-conversion
+        $<$<BOOL:${ENABLE_WERROR}>:-Werror>
+    )
+endforeach()

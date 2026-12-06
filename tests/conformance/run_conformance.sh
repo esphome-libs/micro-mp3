@@ -6,7 +6,20 @@
 # Vectors are pulled from lieff/minimp3 via a sparse checkout of just the
 # vectors/ directory into ./vectors (gitignored), pinned to a fixed commit
 # (MINIMP3_REF) so results are reproducible and the CI cache key is stable.
+#
+# With --partial, runs the partial-output check instead of the accuracy gate:
+# each vector is decoded with output buffers smaller than an MP3 frame, under
+# AddressSanitizer and UndefinedBehaviorSanitizer, and must match the
+# whole-frame decode byte for byte (see partial.cpp).
 set -euo pipefail
+
+MODE="gate"
+if [ "${1:-}" = "--partial" ]; then
+    MODE="partial"
+elif [ $# -gt 0 ]; then
+    echo "usage: $0 [--partial]" >&2
+    exit 2
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
@@ -35,9 +48,67 @@ if [ -z "$(ls "$VECTORS_DIR"/*.bit 2>/dev/null)" ] || [ -z "$(ls "$VECTORS_DIR"/
     echo ">> fetched $(ls "$VECTORS_DIR"/*.bit | wc -l | tr -d ' ') bitstreams"
 fi
 
+JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+
+# --- partial-output check --------------------------------------------------------
+if [ "$MODE" = "partial" ]; then
+    cmake -B build-partial -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON >/dev/null
+    cmake --build build-partial -j"$JOBS" >/dev/null
+
+    # A hung decode fails the vector instead of stalling the run
+    TIMEOUT=()
+    if command -v timeout >/dev/null 2>&1; then
+        TIMEOUT=(timeout 600)
+    elif command -v gtimeout >/dev/null 2>&1; then
+        TIMEOUT=(gtimeout 600)
+    fi
+
+    # Only a clean decoder rejection (REJECTED) or a stream with no audio (EMPTY)
+    # is skipped. A crash, a sanitizer report, a timeout or any other nonzero
+    # exit fails the vector, whatever it printed.
+    fail=0
+    passed=0
+    skipped=0
+    echo
+    printf '%-44s %s\n' "VECTOR" "RESULT"
+    for b in "$VECTORS_DIR"/l3-*.bit "$VECTORS_DIR"/M2L3_*.bit "$VECTORS_DIR"/ILL2_layer3.bit; do
+        [ -e "$b" ] || continue
+        name="$(basename "$b")"
+        status=0
+        line="$(${TIMEOUT[@]+"${TIMEOUT[@]}"} ./build-partial/partial "$b" 2>&1)" || status=$?
+        echo "$line"
+        if [ "$status" -ne 0 ]; then
+            echo "$name: exited with status $status | FAIL"
+            fail=1
+            continue
+        fi
+        case "$line" in
+            *" | PASS") passed=$((passed + 1)) ;;
+            *" | EMPTY" | *" | REJECTED") skipped=$((skipped + 1)) ;;
+            *)
+                echo "$name: unexpected output | FAIL"
+                fail=1
+                ;;
+        esac
+    done
+
+    echo
+    # Guard against a vacuous pass: a run that compared nothing fails
+    if [ "$passed" -eq 0 ]; then
+        echo "RESULT: no vector was compared (vectors/ missing, or every decode was skipped)"
+        exit 1
+    fi
+    if [ "$fail" -ne 0 ]; then
+        echo "RESULT: partial-output check FAILED"
+        exit 1
+    fi
+    echo "RESULT: all ${passed} compared Layer III vectors byte-identical with small output buffers (${skipped} skipped: no audio or rejected)"
+    exit 0
+fi
+
 # --- build harness -------------------------------------------------------------
 cmake -B build >/dev/null
-cmake --build build -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" >/dev/null
+cmake --build build -j"$JOBS" >/dev/null
 
 # --- run -----------------------------------------------------------------------
 # Accuracy gate, modeled on ISO/IEC 11172-4 "full accuracy", which has two parts:
