@@ -83,6 +83,7 @@ set(DECODER_TESTS
     gapless_trim
     crc_validation
     equalizer_presets
+    partial_output
 )
 
 foreach(test_name IN LISTS DECODER_TESTS)
