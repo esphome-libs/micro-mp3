@@ -69,7 +69,8 @@ static void print_usage(const char* program_name) {
               << MAX_CHUNK_SIZE << ". Default: " << DEFAULT_CHUNK_SIZE << ".\n";
     std::cerr << "\nA WAV file holds one format. If the sample rate or channel count changes\n"
                  "mid-stream, conversion stops there with a warning: the WAV file keeps the\n"
-                 "audio before the change and the rest of the input is not converted.\n";
+                 "audio before the change and the rest of the input is not converted. A change\n"
+                 "before any audio is written restarts the WAV file in the new format.\n";
 }
 
 /// Parse a decimal count in [min_value, max_value]. Rejects a sign, leading
@@ -178,20 +179,36 @@ static bool try_initialize_wav_writer(std::unique_ptr<WavWriter>& wav_writer,
     return true;
 }
 
-/// Report a mid-stream format change. A WAV file can't change format, so the
-/// conversion stops here; everything before the change is already written,
-/// since the decoder returns MP3_STREAM_INFO_CHANGED only with nothing pending.
-static void report_format_change(const micro_mp3::Mp3Decoder& decoder, const WavWriter* wav_writer,
-                                 const DecodeStats& stats) {
-    std::cerr << "Warning: stream format changed near input byte " << stats.total_bytes_consumed
-              << ", to " << decoder.get_sample_rate() << " Hz, "
+/// Handle a mid-stream format change (MP3_STREAM_INFO_CHANGED). A WAV file
+/// can't change format. With no audio written yet (the first header found was
+/// not the real stream's, say), it restarts the WAV file in the new format and
+/// returns true. Otherwise it stops the conversion: everything before the change
+/// is already written, since the decoder returns MP3_STREAM_INFO_CHANGED only
+/// with nothing pending. Returns false if the output file could not be reopened.
+static bool handle_format_change(std::unique_ptr<WavWriter>& wav_writer,
+                                 const micro_mp3::Mp3Decoder& decoder, const char* output_file,
+                                 DecodeStats& stats) {
+    // The decoder may already hold the new-format frame, so the change starts
+    // at or before the consumed byte count
+    std::cerr << "Warning: stream format changed at or before input byte "
+              << stats.total_bytes_consumed << ", to " << decoder.get_sample_rate() << " Hz, "
               << static_cast<int>(decoder.get_channels()) << " channel(s)";
-    if (wav_writer != nullptr) {
+    if (wav_writer) {
         std::cerr << ", from " << wav_writer->get_sample_rate() << " Hz, "
                   << wav_writer->get_num_channels() << " channel(s)";
     }
-    std::cerr << ".\nA WAV file holds one format, so conversion stops here. The rest of the "
+    std::cerr << ".\n";
+
+    if (!wav_writer || wav_writer->get_samples_written() == 0) {
+        std::cerr << "No audio written yet, so the WAV file restarts in the new format.\n";
+        wav_writer.reset();  // Close the empty file before reopening it
+        return try_initialize_wav_writer(wav_writer, decoder, output_file);
+    }
+
+    stats.format_changed = true;
+    std::cerr << "A WAV file holds one format, so conversion stops here. The rest of the "
                  "input is not converted.\n";
+    return true;
 }
 
 /// Output buffer size in bytes to pass to decode(): the whole vector, or with
@@ -209,9 +226,9 @@ static size_t output_bytes(const micro_mp3::Mp3Decoder& decoder,
 /// Decode all complete MP3 frames from a chunk of input data. A null `data`
 /// with `data_size` 0 marks the end of the input: it keeps calling until a call
 /// makes no progress, which drains pending output and decodes anything still
-/// buffered. A format change sets stats.format_changed and returns true without
-/// decoding further; the caller then stops feeding input. Returns false on
-/// fatal error.
+/// buffered. A format change after audio was written sets stats.format_changed
+/// and returns true without decoding further; the caller then stops feeding
+/// input. Returns false on fatal error.
 static bool decode_chunk(micro_mp3::Mp3Decoder& decoder, const uint8_t* data, size_t data_size,
                          std::vector<int16_t>& pcm_buffer, size_t output_frames,
                          std::unique_ptr<WavWriter>& wav_writer, const char* output_file,
@@ -246,10 +263,14 @@ static bool decode_chunk(micro_mp3::Mp3Decoder& decoder, const uint8_t* data, si
         }
 
         if (result == micro_mp3::MP3_STREAM_INFO_CHANGED) {
-            // Recoverable for the decoder, but this WAV file can't follow it
-            stats.format_changed = true;
-            report_format_change(decoder, wav_writer.get(), stats);
-            return true;
+            // Recoverable for the decoder; the WAV file follows it only while empty
+            if (!handle_format_change(wav_writer, decoder, output_file, stats)) {
+                return false;
+            }
+            if (stats.format_changed) {
+                return true;
+            }
+            continue;  // samples_decoded is 0; the next call decodes the held frame
         }
 
         if (result < 0) {
