@@ -25,6 +25,7 @@
 
    Functions:
     pvmp3_framedecoder
+    pvmp3_synthesize
     pvmp3_InitDecoder
     pvmp3_resetDecoder
 
@@ -234,8 +235,15 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
     /*
      *  Check if output buffer has enough room to hold output PCM
+     *
+     *  microMP3 CHANGE: this function no longer writes PCM; it leaves the
+     *  frame's output pending for pvmp3_synthesize(), which writes it in time
+     *  steps of SUBBANDS_NUMBER samples per channel. The output buffer only
+     *  has to hold one step, so the frame is never consumed by a caller that
+     *  could not take any of its output. On success outputFrameSize reports
+     *  the whole frame's PCM (all channels), now pending.
      */
-    if (pExt->outputFrameSize >= outputFrameSize)
+    if (pExt->outputFrameSize >= SUBBANDS_NUMBER * pVars->num_channels)
     {
         pExt->outputFrameSize = outputFrameSize;
     }
@@ -267,7 +275,6 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
         int32 ch;
         uint32 main_data_end;
         int32 bytes_to_discard;
-        int16 *ptrOutBuffer = pExt->pOutputBuffer;
 
         /*
          * Side Information must be extracted from the bitstream and store for use
@@ -535,17 +542,29 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
                 /*
                  *   Polyphase synthesis
+                 *
+                 *   microMP3 CHANGE: upstream synthesized each granule of each
+                 *   channel here, straight into the output buffer. Only
+                 *   granule 0's equalizer runs here now: it moves the granule
+                 *   from work_buf_int32 into circ_buffer, which frees
+                 *   work_buf_int32 for granule 1. The time steps are written
+                 *   later by pvmp3_synthesize(), for all channels together.
+                 *   Granule 1's equalizer has to wait until granule 0's last
+                 *   step: it overwrites the part of circ_buffer that granule
+                 *   0's steps read. Until then granule 1 waits in
+                 *   work_buf_int32, which nothing else touches. All bitstream
+                 *   reading stays in this call, so nothing refers to the
+                 *   caller's input once it returns.
                  */
-
-                pvmp3_poly_phase_synthesis(pChVars[ch],
-                                           pVars->num_channels,
-                                           pExt->equalizerType,
-                                           &ptrOutBuffer[ch]);
+                if (gr == 0)
+                {
+                    pvmp3_poly_phase_synthesis_start(pChVars[ch],
+                                                     pExt->equalizerType);
+                }
 
 
             }/* end ch loop */
 
-            ptrOutBuffer += pVars->num_channels * SUBBANDS_NUMBER * FILTERBANK_BANDS;
         }  /*   for (gr=0;gr<Max_gr;gr++)  */
 
         /* skip ancillary data */
@@ -597,9 +616,85 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
         pExt->outputFrameSize = 0;
         errorCode = NO_ENOUGH_MAIN_DATA_ERROR;
     }
+    else
+    {
+        /*
+         *  microMP3 CHANGE: the frame's PCM is now pending, starting at
+         *  granule 0, step 0. pvmp3_synthesize() writes it out.
+         */
+        pVars->synthGranulesLeft = 1 + !(info->version_x);
+        pVars->synthStep         = 0;
+        pVars->synthEqualizer    = pExt->equalizerType;
+    }
 
     return errorCode;
 
+}
+
+
+/*----------------------------------------------------------------------------
+; FUNCTION CODE
+----------------------------------------------------------------------------*/
+
+/*
+ * microMP3 CHANGE: write up to maxSteps time steps of the pending frame's PCM
+ * (SUBBANDS_NUMBER samples per channel each, interleaved) to pOutBuffer,
+ * resuming where the previous call stopped. Returns the steps written: fewer
+ * than maxSteps only when the frame runs out. A frame holds FILTERBANK_BANDS
+ * steps per granule (18 for MPEG-2/2.5, 36 for MPEG-1).
+ *
+ * Each step is written for every channel before the next call, so the output
+ * always ends on a whole number of interleaved steps. At the end of a granule
+ * the filterbank history is kept, and granule 1's equalizer runs (see
+ * pvmp3_framedecoder()) with the equalizer the frame was decoded with.
+ */
+int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
+{
+    tmp3dec_file *pVars = (tmp3dec_file *)pMem;
+    int32 numChannels = pVars->num_channels;
+    int32 written = 0;
+
+    while (written < maxSteps && pVars->synthGranulesLeft > 0)
+    {
+        int32 first = pVars->synthStep;
+        int32 last  = first + (maxSteps - written);
+        if (last > FILTERBANK_BANDS)
+        {
+            last = FILTERBANK_BANDS;
+        }
+
+        for (int32 ch = 0; ch < numChannels; ch++)
+        {
+            pvmp3_poly_phase_synthesis_steps(&pVars->perChan[ch],
+                                             numChannels,
+                                             first,
+                                             last,
+                                             &pOutBuffer[ch]);
+        }
+        pOutBuffer += (last - first) * numChannels * SUBBANDS_NUMBER;
+        written    += last - first;
+
+        if (last < FILTERBANK_BANDS)
+        {
+            pVars->synthStep = last;
+            break;
+        }
+
+        /* end of the granule */
+        pVars->synthStep = 0;
+        pVars->synthGranulesLeft--;
+        for (int32 ch = 0; ch < numChannels; ch++)
+        {
+            pvmp3_poly_phase_synthesis_finish(&pVars->perChan[ch]);
+            if (pVars->synthGranulesLeft > 0)
+            {
+                pvmp3_poly_phase_synthesis_start(&pVars->perChan[ch],
+                                                 (e_equalization)pVars->synthEqualizer);
+            }
+        }
+    }
+
+    return written;
 }
 
 
@@ -847,6 +942,11 @@ void pvmp3_resetDecoder(void  *pMem)
 
 
     pVars->inputStream.usedBits = 0; // in bits
+
+    /* microMP3 CHANGE: no frame output pending */
+    pVars->synthGranulesLeft = 0;
+    pVars->synthStep = 0;
+    pVars->synthEqualizer = flat;
 
 
     pChVars[ LEFT]->used_freq_lines = 575;

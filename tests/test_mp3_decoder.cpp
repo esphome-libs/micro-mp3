@@ -26,6 +26,9 @@
  * tolerance wide enough to survive benign numerical changes but tight enough to
  * catch a channel swap or a gross DSP regression.
  *
+ * partial_output decodes with output buffers smaller than an MP3 frame and
+ * requires output byte-identical to the full-buffer decode.
+ *
  * Each fixture is a pure sine tone (distinct frequency per stereo channel) of a
  * known duration, so a sample-accurate gapless decoder recovers exactly the
  * original sample count -- see gapless_trim.
@@ -37,11 +40,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 using micro_mp3::Mp3Decoder;
@@ -426,13 +432,25 @@ static bool test_error_contract() {
     // zeroed them even on the early-return error paths.
     const size_t kPoison = 123;
 
-    // Null input and null output are rejected outright, with nothing consumed.
+    // Null input with bytes and null output are rejected outright, with nothing
+    // consumed.
     {
         Mp3Decoder dec;
         size_t consumed = kPoison;
         size_t samples = kPoison;
         Mp3Result r = dec.decode(nullptr, 16, out_ptr, out_size, consumed, samples);
         CHECK_EQ(r, micro_mp3::MP3_INPUT_INVALID);
+        CHECK_EQ(consumed, 0);
+        CHECK_EQ(samples, 0);
+    }
+    // A null input with no bytes is valid ("no new bytes"): before the probe it
+    // simply needs more data.
+    {
+        Mp3Decoder dec;
+        size_t consumed = kPoison;
+        size_t samples = kPoison;
+        Mp3Result r = dec.decode(nullptr, 0, out_ptr, out_size, consumed, samples);
+        CHECK_EQ(r, micro_mp3::MP3_NEED_MORE_DATA);
         CHECK_EQ(consumed, 0);
         CHECK_EQ(samples, 0);
     }
@@ -464,12 +482,12 @@ static bool test_error_contract() {
         }
         CHECK(probed);
 
-        // Output buffer below the documented minimum is rejected, consuming
-        // nothing and zeroing both out-params.
+        // Output buffer below the minimum (32 stereo frames, 128 bytes) is
+        // rejected, consuming nothing and zeroing both out-params.
         consumed = kPoison;
         samples = kPoison;
-        r = dec.decode(data.data() + off, data.size() - off, out_ptr,
-                       micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES - 1, consumed, samples);
+        r = dec.decode(data.data() + off, data.size() - off, out_ptr, (32 * 2 * 2) - 1, consumed,
+                       samples);
         CHECK_EQ(r, micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL);
         CHECK_EQ(consumed, 0);
         CHECK_EQ(samples, 0);
@@ -481,6 +499,15 @@ static bool test_error_contract() {
         CHECK_EQ(r, micro_mp3::MP3_OK);
         CHECK_EQ(consumed, 0);
         CHECK_EQ(samples, 0);
+
+        // So is a null input with no bytes.
+        consumed = kPoison;
+        samples = kPoison;
+        r = dec.decode(nullptr, 0, out_ptr, out_size, consumed, samples);
+        CHECK_EQ(r, micro_mp3::MP3_OK);
+        CHECK_EQ(consumed, 0);
+        CHECK_EQ(samples, 0);
+        CHECK_EQ(dec.get_pending_samples(), 0);
     }
     return true;
 }
@@ -531,19 +558,20 @@ static size_t frame_length_at(const uint8_t* data, size_t len) {
     return (coeff * bitrate * 1000) / rate + padding;
 }
 
-// decode() accepts an output buffer sized to the stream's actual per-frame
-// output (smaller than the MPEG1-stereo worst case for mono or MPEG2/2.5
-// streams) and rejects one int16_t below it. get_min_output_buffer_bytes() still
-// reports the worst case, which is always safe.
+// decode() accepts any output buffer that holds one polyphase synthesis time
+// step (32 frames: 32 * channels * 2 bytes) and rejects one int16_t below it.
+// get_min_output_buffer_bytes() still reports the whole-frame worst case, which
+// is the recommended size.
 static bool test_per_stream_output_buffer() {
     struct Case {
         const char* file;
-        size_t expected_min_bytes;  // get_samples_per_frame() * channels * 2
+        size_t expected_min_bytes;  // 32 * channels * 2
     };
     const Case cases[] = {
-        {"sine_mono_44100.mp3", 1152 * 1 * sizeof(int16_t)},   // MPEG1 mono   = 2304
-        {"sine_mono_8000.mp3", 576 * 1 * sizeof(int16_t)},     // MPEG2.5 mono = 1152
-        {"sine_stereo_22050.mp3", 576 * 2 * sizeof(int16_t)},  // MPEG2 stereo = 2304
+        {"sine_stereo_44100.mp3", 32 * 2 * sizeof(int16_t)},  // MPEG1 stereo   = 128
+        {"sine_mono_44100.mp3", 32 * 1 * sizeof(int16_t)},    // MPEG1 mono     = 64
+        {"sine_mono_8000.mp3", 32 * 1 * sizeof(int16_t)},     // MPEG2.5 mono   = 64
+        {"sine_stereo_22050.mp3", 32 * 2 * sizeof(int16_t)},  // MPEG2 stereo   = 128
     };
 
     for (const Case& c : cases) {
@@ -552,7 +580,7 @@ static bool test_per_stream_output_buffer() {
 
         Mp3Decoder dec;
 
-        // The reported minimum is the always-safe worst case, regardless of stream.
+        // The reported size is the recommended worst case, regardless of stream.
         CHECK_EQ(dec.get_min_output_buffer_bytes(), micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES);
 
         // Drive past the header probe with a worst-case buffer.
@@ -574,16 +602,14 @@ static bool test_per_stream_output_buffer() {
         }
         CHECK(probed);
 
-        // The always-safe minimum does not change after probing.
+        // The recommended size does not change after probing.
         CHECK_EQ(dec.get_min_output_buffer_bytes(), micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES);
 
-        // This stream's actual per-frame output is strictly smaller than the
-        // worst case, and decode() accepts a buffer sized exactly to it.
-        const size_t min_bytes = dec.get_samples_per_frame() * dec.get_channels() * sizeof(int16_t);
+        const size_t min_bytes = 32 * dec.get_channels() * sizeof(int16_t);
         CHECK_EQ(min_bytes, c.expected_min_bytes);
-        CHECK(min_bytes < micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES);
 
-        // One int16 below the per-frame size is rejected, nothing consumed.
+        // One int16 below 32 frames is rejected, nothing consumed. Sized exactly,
+        // so ASan traps any write past it.
         std::vector<int16_t> tight(min_bytes / sizeof(int16_t));
         uint8_t* tight_ptr = reinterpret_cast<uint8_t*>(tight.data());
         {
@@ -596,21 +622,26 @@ static bool test_per_stream_output_buffer() {
             CHECK_EQ(s2, 0);
         }
 
-        // A buffer of exactly the per-stream minimum decodes the rest of the
-        // stream without ever reporting TOO_SMALL, and yields real PCM.
+        // A buffer of exactly 32 frames decodes the rest of the stream without
+        // ever reporting TOO_SMALL, 32 frames at most per call, and yields real
+        // PCM.
         size_t total_samples = 0;
         const size_t max_calls = 64 * (data.size() + 1024);
-        for (size_t calls = 0; calls < max_calls && off < data.size(); calls++) {
-            r = dec.decode(data.data() + off, data.size() - off, tight_ptr, min_bytes, consumed,
-                           samples);
+        for (size_t calls = 0; calls < max_calls; calls++) {
+            const size_t avail = data.size() - off;
+            r = dec.decode(avail > 0 ? data.data() + off : nullptr, avail, tight_ptr, min_bytes,
+                           consumed, samples);
             CHECK(r != micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL);
             CHECK(r >= 0 || r == micro_mp3::MP3_DECODE_ERROR);  // recoverable at worst
+            CHECK(samples <= 32);
             off += consumed;
             total_samples += samples;
             if (consumed == 0 && samples == 0) {
                 break;  // no forward progress: end of stream
             }
         }
+        CHECK_EQ(off, data.size());
+        CHECK_EQ(dec.get_pending_samples(), 0);
         CHECK(total_samples > 0);
     }
     return true;
@@ -1200,6 +1231,412 @@ static bool test_equalizer_presets() {
 // Runner
 // ============================================================================
 
+// ============================================================================
+// Partial output (output buffers smaller than an MP3 frame)
+// ============================================================================
+
+struct PartialStats {
+    size_t pending_at_input_end{0};  // samples pending when the input ran out
+    size_t after_input_end{0};       // samples output by calls with a null input
+    size_t held_frames_decoded{0};   // frames decoded by a null-input call (held back
+                                     // by MP3_STREAM_INFO_CHANGED as the input ran out)
+    size_t format_changes{0};        // MP3_STREAM_INFO_CHANGED returns
+};
+
+// Decode `data` with an output buffer of `output_frames` frames (0 = the
+// recommended MP3_MIN_OUTPUT_BUFFER_BYTES), offering at most `chunk` input bytes
+// per call, and check the partial-output contract on every call:
+//   - no call outputs more than the buffer holds
+//   - a call made while samples are pending consumes nothing, returns MP3_OK
+//     and outputs some of them, and get_pending_samples() drops by that much
+//   - MP3_NEED_MORE_DATA and MP3_STREAM_INFO_CHANGED come only when nothing is
+//     pending, and the stream ends (MP3_OK, nothing consumed or output, no
+//     input left) only when nothing is pending
+// After the last input the loop drains with a null input. Format changes are
+// followed (the output buffer is resized for the new channel count).
+static bool decode_partial(const std::vector<uint8_t>& data, size_t output_frames, size_t chunk,
+                           micro_mp3::Mp3Equalizer eq, std::vector<int16_t>& pcm,
+                           PartialStats& stats) {
+    Mp3Decoder dec;
+    dec.set_equalizer(eq);
+    pcm.clear();
+
+    // Allocated at exactly the size passed to decode(), so ASan traps any
+    // write past it.
+    std::unique_ptr<int16_t[]> buf;
+    size_t buf_bytes = 0;
+    uint8_t channels = 0;
+    auto size_output = [&]() {
+        const size_t bytes = (output_frames == 0)
+                                 ? micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES
+                                 : output_frames * (channels ? channels : 2) * sizeof(int16_t);
+        buf.reset(new int16_t[bytes / sizeof(int16_t)]);
+        buf_bytes = bytes;
+    };
+    size_output();
+    const size_t max_frames = (output_frames == 0) ? micro_mp3::MP3_MAX_SAMPLES_PER_FRAME
+                                                   : output_frames;
+
+    size_t off = 0;
+    size_t window = chunk;
+    bool input_ended = false;
+    const size_t max_calls = 64 * (data.size() + 1024);
+    for (size_t calls = 0; calls < max_calls; calls++) {
+        const size_t avail = std::min(window, data.size() - off);
+        const size_t pending_before = dec.get_pending_samples();
+        if (avail == 0 && !input_ended) {
+            input_ended = true;
+            stats.pending_at_input_end = pending_before;
+        }
+        size_t consumed = 0;
+        size_t samples = 0;
+        Mp3Result r = dec.decode(avail > 0 ? data.data() + off : nullptr, avail,
+                                 reinterpret_cast<uint8_t*>(buf.get()), buf_bytes, consumed,
+                                 samples);
+        off += consumed;
+        CHECK(samples <= max_frames);
+
+        if (pending_before > 0) {
+            // Pending output goes out first, before any input is read
+            CHECK_EQ(r, micro_mp3::MP3_OK);
+            CHECK_EQ(consumed, 0);
+            CHECK(samples > 0);
+            CHECK(samples <= pending_before);
+            CHECK_EQ(dec.get_pending_samples(), pending_before - samples);
+
+        }
+
+        if (avail == 0) {
+            stats.after_input_end += samples;
+            if (pending_before == 0 && samples > 0) {
+                stats.held_frames_decoded++;
+            }
+        }
+
+        if (r == micro_mp3::MP3_STREAM_INFO_READY || r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+            CHECK_EQ(samples, 0);
+            if (r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+                stats.format_changes++;
+            }
+            channels = dec.get_channels();
+            size_output();
+            continue;
+        }
+        if (r == micro_mp3::MP3_NEED_MORE_DATA) {
+            CHECK_EQ(dec.get_pending_samples(), 0);
+        }
+        if (r < 0) {
+            std::printf("    decode returned %d (frames=%zu chunk=%zu)\n", r, output_frames, chunk);
+            return false;
+        }
+
+        pcm.insert(pcm.end(), buf.get(), buf.get() + (samples * channels));
+
+        if (consumed == 0 && samples == 0) {
+            if (off >= data.size()) {
+                // End of stream: reported only once nothing is pending
+                CHECK_EQ(r, micro_mp3::MP3_OK);
+                CHECK_EQ(dec.get_pending_samples(), 0);
+                return true;
+            }
+            window += chunk;  // No progress on a partial window: offer more input
+        } else {
+            window = chunk;
+        }
+    }
+    std::printf("    no progress (frames=%zu chunk=%zu)\n", output_frames, chunk);
+    return false;
+}
+
+// Output buffers of 32 frames (the minimum: one synthesis time step), 33, 100
+// and 32 frames short of an MP3 frame, plus small input chunks, must produce
+// output byte-identical to the full-buffer decode: gapless start and end trims
+// included, for mono and stereo, MPEG-1, MPEG-2 and MPEG-2.5, a non-flat
+// equalizer, a mid-stream format change, and metadata tags around the audio.
+static bool test_partial_output() {
+    struct Case {
+        std::string name;
+        std::vector<uint8_t> data;
+        micro_mp3::Mp3Equalizer eq{micro_mp3::MP3_EQ_FLAT};
+    };
+    std::vector<Case> cases;
+    for (const Fixture& fx : FIXTURES) {
+        cases.push_back({fx.file, read_file(fx.file), micro_mp3::MP3_EQ_FLAT});
+    }
+    cases.push_back({"sine_mono_44100_crc.mp3", read_file("sine_mono_44100_crc.mp3"),
+                     micro_mp3::MP3_EQ_FLAT});
+    // Granule 1's equalizer runs in a later call than granule 0's; both must use
+    // the preset the frame was decoded with
+    cases.push_back({"sine_stereo_44100.mp3 (rock EQ)", read_file("sine_stereo_44100.mp3"),
+                     micro_mp3::MP3_EQ_ROCK});
+    cases.push_back({"sine_stereo_22050.mp3 (talk EQ)", read_file("sine_stereo_22050.mp3"),
+                     micro_mp3::MP3_EQ_TALK});
+    {
+        // MPEG-1 stereo then MPEG-2.5 mono: the change is reported only after
+        // the first stream's last frame has been output
+        std::vector<uint8_t> combined = read_file("sine_stereo_44100.mp3");
+        std::vector<uint8_t> second = read_file("sine_mono_8000.mp3");
+        combined.insert(combined.end(), second.begin(), second.end());
+        cases.push_back({"stereo 44100 + mono 8000", combined, micro_mp3::MP3_EQ_FLAT});
+    }
+    {
+        // The last frame changes the format. With chunked input it arrives
+        // through the internal buffer, so the call that consumes its last bytes
+        // reports MP3_STREAM_INFO_CHANGED and holds the frame back undecoded;
+        // the drain loop must call again with no input to get it.
+        std::vector<uint8_t> combined = read_file("sine_stereo_44100.mp3");
+        std::vector<uint8_t> second = read_file("sine_mono_8000.mp3");
+        const size_t info_len = frame_length_at(second.data(), second.size());
+        CHECK(info_len > 0);
+        const size_t audio_len =
+            frame_length_at(second.data() + info_len, second.size() - info_len);
+        CHECK(audio_len > 0);
+        combined.insert(combined.end(), second.begin() + static_cast<std::ptrdiff_t>(info_len),
+                        second.begin() + static_cast<std::ptrdiff_t>(info_len + audio_len));
+        cases.push_back({"stereo 44100 + one mono 8000 frame", combined,
+                         micro_mp3::MP3_EQ_FLAT});
+    }
+    {
+        // ID3v2 before the audio, ID3v1 after it: the last frame's pending
+        // output goes out before the trailing tag is read
+        std::vector<uint8_t> tagged = {'I', 'D', '3', 4, 0, 0, 0, 0, 1, 0};  // 128-byte body
+        tagged.resize(tagged.size() + 128, 0);
+        std::vector<uint8_t> audio = read_file("sine_stereo_44100.mp3");
+        tagged.insert(tagged.end(), audio.begin(), audio.end());
+        std::vector<uint8_t> id3v1 = {'T', 'A', 'G'};
+        id3v1.resize(128, 0x20);
+        tagged.insert(tagged.end(), id3v1.begin(), id3v1.end());
+        cases.push_back({"ID3v2 + stereo 44100 + ID3v1", tagged, micro_mp3::MP3_EQ_FLAT});
+    }
+
+    size_t compared = 0;
+    size_t null_drain_runs = 0;
+    size_t held_frame_runs = 0;
+    for (const Case& c : cases) {
+        CHECK(!c.data.empty());
+
+        std::vector<int16_t> ref;
+        PartialStats ref_stats;
+        if (!decode_partial(c.data, 0, SIZE_MAX, c.eq, ref, ref_stats)) {
+            std::printf("    %s: reference decode failed\n", c.name.c_str());
+            return false;
+        }
+        CHECK(!ref.empty());
+
+        // Frames per MP3 frame, from the stream's first frame header
+        Mp3Decoder probe;
+        std::vector<int16_t> scratch(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+        size_t consumed = 0;
+        size_t samples = 0;
+        size_t off = 0;
+        for (int i = 0; i < 100 && probe.get_samples_per_frame() == 0; i++) {
+            Mp3Result r = probe.decode(c.data.data() + off, c.data.size() - off,
+                                       reinterpret_cast<uint8_t*>(scratch.data()),
+                                       scratch.size() * sizeof(int16_t), consumed, samples);
+            CHECK(r >= 0);
+            off += consumed;
+        }
+        const size_t spf = probe.get_samples_per_frame();
+        CHECK(spf > 0);
+
+        struct Run {
+            size_t frames;
+            size_t chunk;
+        };
+        const Run runs[] = {{32, SIZE_MAX}, {33, SIZE_MAX}, {100, SIZE_MAX},
+                            {spf - 32, SIZE_MAX}, {33, 37}};
+        for (const Run& run : runs) {
+            std::vector<int16_t> pcm;
+            PartialStats stats;
+            if (!decode_partial(c.data, run.frames, run.chunk, c.eq, pcm, stats)) {
+                std::printf("    %s: frames=%zu chunk=%zu failed\n", c.name.c_str(), run.frames,
+                            run.chunk);
+                return false;
+            }
+            if (pcm != ref) {
+                size_t first = 0;
+                while (first < pcm.size() && first < ref.size() && pcm[first] == ref[first]) {
+                    first++;
+                }
+                std::printf("    %s: frames=%zu chunk=%zu: %zu samples vs %zu, first "
+                            "difference at %zu\n",
+                            c.name.c_str(), run.frames, run.chunk, pcm.size(), ref.size(), first);
+                return false;
+            }
+            CHECK_EQ(stats.format_changes, ref_stats.format_changes);
+            // After the input ran out, the null-input calls output exactly what
+            // was pending then. A frame held back by a format change is the one
+            // exception: a format change is reported only with nothing pending,
+            // so nothing was, and its samples come out after the input ran out.
+            if (stats.held_frames_decoded == 0) {
+                CHECK_EQ(stats.after_input_end, stats.pending_at_input_end);
+                if (stats.after_input_end > 0) {
+                    null_drain_runs++;
+                }
+            } else {
+                CHECK_EQ(stats.held_frames_decoded, 1);
+                CHECK_EQ(stats.pending_at_input_end, 0);
+                CHECK(stats.after_input_end > 0);
+                held_frame_runs++;
+            }
+            compared++;
+        }
+    }
+    // Guard against a vacuous pass, and make sure the null-input drain ran and a
+    // frame held back at the end of the input was decoded
+    CHECK_EQ(compared, cases.size() * 5);
+    CHECK(null_drain_runs > 0);
+    CHECK(held_frame_runs > 0);
+    return true;
+}
+
+// A call that consumes and outputs nothing (MP3_OK or MP3_NEED_MORE_DATA) must
+// mean the decoder can go no further without more input: callers stop or refill
+// on it. Feed each stream in fixed chunks, the way a caller that refills by
+// replacing its buffer would, and fail if a call returns that while input is
+// still offered. Then drain with null input until a call makes no progress.
+// The output must match the whole-input decode. The streams make the decoder
+// resync inside its internal buffer (garbage between frames, an APE-looking
+// fragment that is not a tag) and hold a frame back across a format change.
+static bool decode_strict(const std::vector<uint8_t>& data, size_t chunk, size_t output_frames,
+                          std::vector<int16_t>& pcm) {
+    Mp3Decoder dec;
+    pcm.clear();
+    std::unique_ptr<int16_t[]> buf;
+    size_t buf_bytes = 0;
+    uint8_t channels = 0;
+    auto size_output = [&]() {
+        buf_bytes = (output_frames == 0)
+                        ? micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES
+                        : output_frames * (channels ? channels : 2) * sizeof(int16_t);
+        buf.reset(new int16_t[buf_bytes / sizeof(int16_t)]);
+    };
+    size_output();
+
+    size_t off = 0;
+    size_t calls = 0;
+    const size_t max_calls = 64 * (data.size() + 1024);
+    bool input_done = false;
+    while (calls++ < max_calls) {
+        // Within a chunk, call until it is used up; then move to the next one.
+        // Clamp rather than add: off + chunk would wrap for chunk == SIZE_MAX.
+        const size_t avail = std::min(chunk, data.size() - off);
+        size_t consumed = 0;
+        size_t samples = 0;
+        Mp3Result r = dec.decode(avail > 0 ? data.data() + off : nullptr, avail,
+                                 reinterpret_cast<uint8_t*>(buf.get()), buf_bytes, consumed,
+                                 samples);
+        off += consumed;
+        if (r == micro_mp3::MP3_STREAM_INFO_READY || r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+            channels = dec.get_channels();
+            size_output();
+            continue;
+        }
+        if (r == micro_mp3::MP3_DECODE_ERROR) {
+            continue;
+        }
+        if (r < 0) {
+            std::printf("    decode returned %d (chunk=%zu frames=%zu)\n", r, chunk,
+                        output_frames);
+            return false;
+        }
+        pcm.insert(pcm.end(), buf.get(), buf.get() + (samples * channels));
+        if (consumed == 0 && samples == 0) {
+            if (avail > 0) {
+                std::printf("    no progress with %zu bytes offered at %zu (chunk=%zu "
+                            "frames=%zu)\n",
+                            avail, off, chunk, output_frames);
+                return false;
+            }
+            input_done = true;
+            break;
+        }
+    }
+    CHECK(input_done);
+    CHECK_EQ(dec.get_pending_samples(), 0);
+    return true;
+}
+
+static bool test_progress_contract() {
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> streams;
+    {
+        // Garbage that starts like a sync word between frames, every 10 frames
+        std::vector<uint8_t> src = read_file("sine_stereo_44100_noxing.mp3");
+        CHECK(!src.empty());
+        std::vector<uint8_t> out;
+        size_t pos = 0;
+        size_t frames = 0;
+        while (pos + 4 <= src.size()) {
+            const size_t flen = frame_length_at(src.data() + pos, src.size() - pos);
+            if (flen == 0 || pos + flen > src.size()) {
+                break;
+            }
+            out.insert(out.end(), src.begin() + static_cast<std::ptrdiff_t>(pos),
+                       src.begin() + static_cast<std::ptrdiff_t>(pos + flen));
+            pos += flen;
+            if (++frames % 10 == 0) {
+                const uint8_t garbage[] = {0xFF, 0x00, 0x00, 0x00};
+                out.insert(out.end(), garbage, garbage + sizeof(garbage));
+            }
+        }
+        CHECK(frames > 20);
+        streams.emplace_back("noxing stereo + FF 00 00 00 every 10 frames", out);
+    }
+    {
+        // An "APETAGEX" fragment that is not a valid APE block, between frames
+        std::vector<uint8_t> src = read_file("sine_mono_24000_8kbps.mp3");
+        CHECK(!src.empty());
+        size_t pos = 0;
+        for (int i = 0; i < 8; i++) {
+            const size_t flen = frame_length_at(src.data() + pos, src.size() - pos);
+            CHECK(flen > 0);
+            pos += flen;
+        }
+        std::vector<uint8_t> out(src.begin(), src.begin() + static_cast<std::ptrdiff_t>(pos));
+        const char* ape = "APETAGEX";
+        out.insert(out.end(), ape, ape + 8);
+        out.insert(out.end(), src.begin() + static_cast<std::ptrdiff_t>(pos), src.end());
+        streams.emplace_back("8 kbps mono + broken APETAGEX", out);
+    }
+    {
+        // Stream 2's Info frame arrives after a format change
+        std::vector<uint8_t> combined = read_file("sine_stereo_44100.mp3");
+        std::vector<uint8_t> second = read_file("sine_mono_8000.mp3");
+        CHECK(!combined.empty() && !second.empty());
+        combined.insert(combined.end(), second.begin(), second.end());
+        streams.emplace_back("stereo 44100 + mono 8000", combined);
+    }
+
+    size_t compared = 0;
+    for (const auto& st : streams) {
+        std::vector<int16_t> ref;
+        if (!decode_strict(st.second, SIZE_MAX, 0, ref)) {
+            std::printf("    %s: whole-input decode failed\n", st.first.c_str());
+            return false;
+        }
+        CHECK(!ref.empty());
+        const size_t chunks[] = {1, 2, 3, 5, 7, 13, 16, 37, 64, 101, 257, 1000};
+        for (size_t chunk : chunks) {
+            for (size_t frames : {static_cast<size_t>(0), static_cast<size_t>(33)}) {
+                std::vector<int16_t> pcm;
+                if (!decode_strict(st.second, chunk, frames, pcm)) {
+                    std::printf("    %s: chunk=%zu frames=%zu failed\n", st.first.c_str(),
+                                chunk, frames);
+                    return false;
+                }
+                if (pcm != ref) {
+                    std::printf("    %s: chunk=%zu frames=%zu: %zu samples vs %zu\n",
+                                st.first.c_str(), chunk, frames, pcm.size(), ref.size());
+                    return false;
+                }
+                compared++;
+            }
+        }
+    }
+    CHECK_EQ(compared, streams.size() * 12 * 2);
+    return true;
+}
+
 struct TestCase {
     const char* name;
     bool (*fn)();
@@ -1221,6 +1658,8 @@ static const TestCase TESTS[] = {
     {"gapless_trim", test_gapless_trim},
     {"crc_validation", test_crc_validation},
     {"equalizer_presets", test_equalizer_presets},
+    {"partial_output", test_partial_output},
+    {"progress_contract", test_progress_contract},
 };
 
 int main(int argc, char* argv[]) {
