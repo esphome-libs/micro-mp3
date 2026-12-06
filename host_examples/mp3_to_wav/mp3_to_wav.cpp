@@ -52,6 +52,7 @@ struct DecodeStats {
     size_t total_bytes_consumed = 0;
     size_t decode_calls = 0;
     size_t decode_errors = 0;
+    bool format_changed = false;  // Stopped at MP3_STREAM_INFO_CHANGED; the rest was not decoded
 };
 
 static void print_usage(const char* program_name) {
@@ -66,6 +67,9 @@ static void print_usage(const char* program_name) {
                  "                         Default: MP3_MIN_OUTPUT_BUFFER_BYTES, a whole frame.\n";
     std::cerr << "  --chunk-size <bytes>   Input bytes read and fed per chunk, 1 to "
               << MAX_CHUNK_SIZE << ". Default: " << DEFAULT_CHUNK_SIZE << ".\n";
+    std::cerr << "\nA WAV file holds one format. If the sample rate or channel count changes\n"
+                 "mid-stream, conversion stops there with a warning: the WAV file keeps the\n"
+                 "audio before the change and the rest of the input is not converted.\n";
 }
 
 /// Parse a decimal count in [min_value, max_value]. Rejects a sign, leading
@@ -174,6 +178,22 @@ static bool try_initialize_wav_writer(std::unique_ptr<WavWriter>& wav_writer,
     return true;
 }
 
+/// Report a mid-stream format change. A WAV file can't change format, so the
+/// conversion stops here; everything before the change is already written,
+/// since the decoder returns MP3_STREAM_INFO_CHANGED only with nothing pending.
+static void report_format_change(const micro_mp3::Mp3Decoder& decoder, const WavWriter* wav_writer,
+                                 const DecodeStats& stats) {
+    std::cerr << "Warning: stream format changed near input byte " << stats.total_bytes_consumed
+              << ", to " << decoder.get_sample_rate() << " Hz, "
+              << static_cast<int>(decoder.get_channels()) << " channel(s)";
+    if (wav_writer != nullptr) {
+        std::cerr << ", from " << wav_writer->get_sample_rate() << " Hz, "
+                  << wav_writer->get_num_channels() << " channel(s)";
+    }
+    std::cerr << ".\nA WAV file holds one format, so conversion stops here. The rest of the "
+                 "input is not converted.\n";
+}
+
 /// Output buffer size in bytes to pass to decode(): the whole vector, or with
 /// --output-frames that many frames of the stream's channel count (2 before the
 /// format is known)
@@ -189,7 +209,9 @@ static size_t output_bytes(const micro_mp3::Mp3Decoder& decoder,
 /// Decode all complete MP3 frames from a chunk of input data. A null `data`
 /// with `data_size` 0 marks the end of the input: it keeps calling until a call
 /// makes no progress, which drains pending output and decodes anything still
-/// buffered. Returns false on fatal error.
+/// buffered. A format change sets stats.format_changed and returns true without
+/// decoding further; the caller then stops feeding input. Returns false on
+/// fatal error.
 static bool decode_chunk(micro_mp3::Mp3Decoder& decoder, const uint8_t* data, size_t data_size,
                          std::vector<int16_t>& pcm_buffer, size_t output_frames,
                          std::unique_ptr<WavWriter>& wav_writer, const char* output_file,
@@ -221,6 +243,13 @@ static bool decode_chunk(micro_mp3::Mp3Decoder& decoder, const uint8_t* data, si
                 return false;
             }
             continue;  // samples_decoded is 0; nothing to write
+        }
+
+        if (result == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+            // Recoverable for the decoder, but this WAV file can't follow it
+            stats.format_changed = true;
+            report_format_change(decoder, wav_writer.get(), stats);
+            return true;
         }
 
         if (result < 0) {
@@ -273,10 +302,14 @@ static bool decode_chunk(micro_mp3::Mp3Decoder& decoder, const uint8_t* data, si
 }
 
 /// Drain the output still pending after the last chunk, then check the decoder
-/// reports the end of the stream with nothing left. Returns false on error.
+/// reports the end of the stream with nothing left. Does nothing after a format
+/// change stopped the conversion. Returns false on error.
 static bool finish_stream(micro_mp3::Mp3Decoder& decoder, std::vector<int16_t>& pcm_buffer,
                           size_t output_frames, std::unique_ptr<WavWriter>& wav_writer,
                           const char* output_file, DecodeStats& stats) {
+    if (stats.format_changed) {
+        return true;
+    }
     if (!decode_chunk(decoder, nullptr, 0, pcm_buffer, output_frames, wav_writer, output_file,
                       stats)) {
         return false;
@@ -289,9 +322,13 @@ static bool finish_stream(micro_mp3::Mp3Decoder& decoder, std::vector<int16_t>& 
     return true;
 }
 
-static void print_stats(const DecodeStats& stats, const WavWriter& wav_writer,
-                        uint32_t sample_rate) {
-    std::cout << "\nConversion complete!\n";
+static void print_stats(const DecodeStats& stats, const WavWriter& wav_writer) {
+    if (stats.format_changed) {
+        std::cout << "\nConversion stopped at a stream format change; the rest of the input "
+                     "was not converted.\n";
+    } else {
+        std::cout << "\nConversion complete!\n";
+    }
     std::cout << "Total decode() calls: " << stats.decode_calls << "\n";
     std::cout << "Total bytes read from file: " << stats.total_bytes_read << "\n";
     std::cout << "Total bytes consumed by decoder: " << stats.total_bytes_consumed << "\n";
@@ -304,7 +341,8 @@ static void print_stats(const DecodeStats& stats, const WavWriter& wav_writer,
     }
     std::cout << "Total samples written: " << wav_writer.get_samples_written() << "\n";
     std::cout << "Duration: "
-              << (wav_writer.get_samples_written() / static_cast<double>(sample_rate))
+              << (wav_writer.get_samples_written() /
+                  static_cast<double>(wav_writer.get_sample_rate()))
               << " seconds\n";
 }
 
@@ -347,8 +385,9 @@ int main(int argc, char* argv[]) {
             std::cout << "Output buffer: " << options.output_frames << " frames\n";
         }
 
-        // Process file - read chunks and feed to decoder
-        while (input) {
+        // Process file - read chunks and feed to decoder, up to the end of the
+        // input or the first format change
+        while (input && !stats.format_changed) {
             input.read(reinterpret_cast<char*>(input_buffer.data()),
                        static_cast<std::streamsize>(chunk_size));
             std::streamsize bytes_read = input.gcount();
@@ -375,7 +414,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        print_stats(stats, *wav_writer, decoder.get_sample_rate());
+        print_stats(stats, *wav_writer);
         std::cout << "Output file: " << output_file << "\n";
 
         return 0;

@@ -67,6 +67,18 @@ public:
         return this->file_ != nullptr;
     }
 
+    /// @brief Get the sample rate written to the header
+    /// @return Sample rate in Hz
+    uint32_t get_sample_rate() const {
+        return this->sample_rate_;
+    }
+
+    /// @brief Get the channel count written to the header
+    /// @return Number of channels
+    uint16_t get_num_channels() const {
+        return this->num_channels_;
+    }
+
     /// @brief Get the total number of samples written
     /// @return Total samples written per channel
     uint32_t get_samples_written() const {
