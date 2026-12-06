@@ -201,6 +201,30 @@ Mp3Result Mp3Decoder::decode(const uint8_t* input, size_t input_len, uint8_t* ou
         }
     }
 
+    // A step can make progress the caller cannot see: consume no input and
+    // output nothing, yet drop or compact bytes in the internal buffer (a
+    // resync shift past an invalid header, an Info frame skipped after a format
+    // change, a held frame that falls entirely inside the gapless start trim).
+    // Run another step then, so a call that consumes and outputs nothing always
+    // means the decoder can go no further without more input. Every extra step
+    // shrinks the internal buffer, so this ends.
+    while (true) {
+        const size_t fill_before = this->input_buffer_fill_;
+        const Mp3Result result = this->decode_step(input, input_len, output, output_size,
+                                                   bytes_consumed, samples_decoded);
+        if (bytes_consumed > 0 || samples_decoded > 0 || this->input_buffer_fill_ >= fill_before ||
+            (result != MP3_OK && result != MP3_NEED_MORE_DATA)) {
+            return result;
+        }
+    }
+}
+
+Mp3Result Mp3Decoder::decode_step(const uint8_t* input, size_t input_len, uint8_t* output,
+                                  size_t output_size, size_t& bytes_consumed,
+                                  size_t& samples_decoded) {
+    bytes_consumed = 0;
+    samples_decoded = 0;
+
     // Pending output from the last decoded frame goes out first, before any
     // input is read (and so before the tag, end-of-stream and format-change
     // checks below): NEED_MORE_DATA and end of stream are reported only once

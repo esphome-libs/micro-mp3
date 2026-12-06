@@ -33,7 +33,9 @@ micro_mp3::Mp3Decoder decoder;  // Constructor always succeeds (lazy init)
 int16_t* pcm_buffer = new int16_t[micro_mp3::MP3_MAX_SAMPLES_PER_FRAME *
                                    micro_mp3::MP3_MAX_OUTPUT_CHANNELS];  // 4608 bytes
 
-while (have_data) {
+// Loop until a call consumes and outputs nothing, which means the decoder
+// needs more input (or, once the input is used up, that the stream is done)
+while (true) {
     size_t consumed = 0, samples = 0;
     micro_mp3::Mp3Result result = decoder.decode(
         input_ptr, input_len,
@@ -57,6 +59,9 @@ while (have_data) {
     }
     if (result < 0) {
         break;  // Fatal error (allocation failure, invalid input, etc.)
+    }
+    if (consumed == 0 && samples == 0) {
+        break;  // Needs more input: refill input_ptr/input_len here, or stop at the end
     }
 
     if (samples > 0) {
@@ -165,7 +170,7 @@ while (true) {
 }
 ```
 
-With a buffer of `MP3_MIN_OUTPUT_BUFFER_BYTES`, nothing is ever pending, and loops written for earlier versions need no change. Gapless trimming applies across the calls: `get_pending_samples()` excludes the samples it will drop.
+A call that consumes and outputs nothing (returning `MP3_OK` or `MP3_NEED_MORE_DATA`) always means the decoder can go no further without more input, so that is the loop's stop condition while streaming too. With a buffer of `MP3_MIN_OUTPUT_BUFFER_BYTES` nothing is ever pending, so the end-of-input calls only matter for a frame held back by a format change. Gapless trimming applies across the calls: `get_pending_samples()` excludes the samples it will drop.
 
 ### Equalizer Presets (`Mp3Equalizer`)
 

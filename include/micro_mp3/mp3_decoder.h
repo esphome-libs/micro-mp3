@@ -181,7 +181,9 @@ struct Mp3FrameInfo {
  * Mp3Decoder decoder;  // Constructor always succeeds
  * std::vector<int16_t> pcm_buffer(MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
  *
- * while (have_data) {
+ * // Loop until a call consumes and outputs nothing: the decoder needs more
+ * // input (or, once the input is used up, the stream is done)
+ * while (true) {
  *     size_t consumed, samples;
  *     Mp3Result result = decoder.decode(
  *         input_ptr, input_len,
@@ -202,6 +204,9 @@ struct Mp3FrameInfo {
  *     }
  *     if (result < 0) {
  *         break;  // Fatal error
+ *     }
+ *     if (consumed == 0 && samples == 0) {
+ *         break;  // Needs more input: refill input_ptr/input_len here, or stop
  *     }
  *
  *     if (samples > 0) {
@@ -259,9 +264,12 @@ public:
     /// stops as soon as its input runs out loses the end of the last frame. Also
     /// call again after MP3_STREAM_INFO_READY or MP3_STREAM_INFO_CHANGED even with
     /// no input left: a frame that changes the format is held back undecoded, and
-    /// get_pending_samples() does not count it. With a buffer of
-    /// MP3_MIN_OUTPUT_BUFFER_BYTES nothing is ever pending, and loops written for
-    /// earlier versions need no change.
+    /// get_pending_samples() does not count it. A call that consumes and outputs
+    /// nothing (returning MP3_OK or MP3_NEED_MORE_DATA) always means the decoder
+    /// can go no further without more input, so it is the stop condition while
+    /// streaming too. With a buffer of MP3_MIN_OUTPUT_BUFFER_BYTES nothing is ever
+    /// pending, so the end-of-input calls only matter for a frame held back by a
+    /// format change.
     ///
     /// @param input Pointer to input MP3 data (may be nullptr only when input_len is 0)
     /// @param input_len Number of bytes available in input
@@ -442,6 +450,13 @@ private:
     // ========================================
     // Internal Helpers
     // ========================================
+
+    /// @brief One pass of decode() on validated arguments and an initialized decoder
+    ///
+    /// decode() repeats it while a pass consumes and outputs nothing but
+    /// shrinks the internal buffer. Same parameters and results as decode().
+    Mp3Result decode_step(const uint8_t* input, size_t input_len, uint8_t* output,
+                          size_t output_size, size_t& bytes_consumed, size_t& samples_decoded);
 
     /// @brief Initialize the decoder (lazy init on first decode)
     ///

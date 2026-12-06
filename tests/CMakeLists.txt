@@ -84,6 +84,7 @@ set(DECODER_TESTS
     crc_validation
     equalizer_presets
     partial_output
+    progress_contract
 )
 
 foreach(test_name IN LISTS DECODER_TESTS)
