@@ -117,10 +117,10 @@ inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_
         }
 
         if (result == micro_mp3::MP3_DECODE_ERROR) {
+            // Always progress: the direct path consumes the bad frame, and the
+            // buffered path empties its buffer (consuming nothing when the frame
+            // was already buffered, e.g. held back by a format change)
             info.decode_errors++;
-            if (consumed == 0) {
-                break;  // defensive: should not happen, avoids an infinite loop
-            }
             ptr += consumed;
             remaining -= consumed;
             continue;
