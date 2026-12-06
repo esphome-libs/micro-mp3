@@ -133,14 +133,14 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 
 The output buffer may be smaller than an MP3 frame, down to 32 frames (`32 * channels * 2` bytes: 128 for stereo, 64 for mono), one step of the polyphase synthesis filterbank. `decode()` then outputs as many whole 32-frame steps as fit and returns `MP3_OK`. The following calls output the rest of that MP3 frame, consuming no input (`bytes_consumed` is 0), until `get_pending_samples()` is 0; then decoding continues with the next frame. Each MP3 frame is decoded once, so later calls only run the rest of its filterbank. `MP3_NEED_MORE_DATA`, a mid-stream `MP3_STREAM_INFO_CHANGED` and the end of stream (`MP3_OK` with no samples for an empty input) are returned only once nothing is pending.
 
-**Drain after the last input.** The last frame's input is consumed by the call that decodes it, so a loop that stops as soon as its input runs out loses whatever part of that frame did not fit. Keep calling with no new input (`input_len` 0; `input` may be null) until `get_pending_samples()` is 0:
+**Drain after the last input.** The last frame's input is consumed by the call that decodes it, so a loop that stops as soon as its input runs out loses whatever part of that frame did not fit. Keep calling with no new input (`input_len` 0; `input` may be null) until a call consumes and outputs nothing: it then returns `MP3_OK` at the end of the stream, or `MP3_NEED_MORE_DATA` if a truncated frame is left over. Also call again after `MP3_STREAM_INFO_READY` or `MP3_STREAM_INFO_CHANGED`, even with no input left: a frame that changes the format is held back undecoded, and `get_pending_samples()` does not count it. A loop on `input_len > 0 || get_pending_samples() > 0` would lose such a frame at the end of a stream.
 
 ```cpp
 // A 256-frame stereo buffer, smaller than an MP3 frame
 int16_t pcm[256 * 2];
 
 // Each call outputs at most 256 frames
-while (input_len > 0 || decoder.get_pending_samples() > 0) {
+while (true) {
     size_t consumed = 0, samples = 0;
     micro_mp3::Mp3Result result =
         decoder.decode(input, input_len, reinterpret_cast<uint8_t*>(pcm), sizeof(pcm),
@@ -150,7 +150,7 @@ while (input_len > 0 || decoder.get_pending_samples() > 0) {
     if (result == micro_mp3::MP3_STREAM_INFO_READY ||
         result == micro_mp3::MP3_STREAM_INFO_CHANGED) {
         setup_pipeline(decoder.get_sample_rate(), decoder.get_channels());
-        continue;
+        continue;  // Always call again: the frame is decoded by the next call
     }
     if (result == micro_mp3::MP3_DECODE_ERROR) {
         continue;  // Corrupt frame skipped, recoverable

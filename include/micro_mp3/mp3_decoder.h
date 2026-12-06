@@ -173,9 +173,8 @@ struct Mp3FrameInfo {
  *    - Other negative codes: fatal (allocation failure, invalid input, etc.).
  * 4. Check samples_decoded to see if you got audio samples
  * 5. Advance input pointer by bytes_consumed (always set, even on error)
- * 6. Repeat until stream is complete. With an output buffer smaller than
- *    MP3_MIN_OUTPUT_BUFFER_BYTES, keep calling after the last input until
- *    get_pending_samples() is 0 (see decode()).
+ * 6. Repeat until stream is complete. After the last input, keep calling
+ *    with no input until a call consumes and outputs nothing (see decode()).
  *
  * Example:
  * @code
@@ -254,12 +253,15 @@ public:
     /// synthesis filterbank.
     ///
     /// After the last input, keep calling with no new input (input_len 0, input
-    /// may be nullptr) until get_pending_samples() is 0 or decode() returns
-    /// MP3_NEED_MORE_DATA. Neither MP3_NEED_MORE_DATA nor the end of stream (MP3_OK
-    /// with no samples for an empty input) is returned while output is pending,
-    /// so a loop that stops as soon as its input runs out loses the end of the
-    /// last frame. With a buffer of MP3_MIN_OUTPUT_BUFFER_BYTES nothing is ever
-    /// pending, and loops written for earlier versions need no change.
+    /// may be nullptr) until a call consumes and outputs nothing: it then returns
+    /// MP3_OK at the end of the stream, or MP3_NEED_MORE_DATA if a truncated frame
+    /// is left over. Neither is returned while output is pending, so a loop that
+    /// stops as soon as its input runs out loses the end of the last frame. Also
+    /// call again after MP3_STREAM_INFO_READY or MP3_STREAM_INFO_CHANGED even with
+    /// no input left: a frame that changes the format is held back undecoded, and
+    /// get_pending_samples() does not count it. With a buffer of
+    /// MP3_MIN_OUTPUT_BUFFER_BYTES nothing is ever pending, and loops written for
+    /// earlier versions need no change.
     ///
     /// @param input Pointer to input MP3 data (may be nullptr only when input_len is 0)
     /// @param input_len Number of bytes available in input

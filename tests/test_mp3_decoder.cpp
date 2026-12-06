@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1235,7 +1236,9 @@ static bool test_equalizer_presets() {
 
 struct PartialStats {
     size_t pending_at_input_end{0};  // samples pending when the input ran out
-    size_t null_drained{0};          // samples output by calls with a null input
+    size_t null_drained{0};          // pending samples output by calls with a null input
+    size_t held_frames_decoded{0};   // frames decoded by a null-input call (held back
+                                     // by MP3_STREAM_INFO_CHANGED as the input ran out)
     size_t format_changes{0};        // MP3_STREAM_INFO_CHANGED returns
 };
 
@@ -1302,6 +1305,10 @@ static bool decode_partial(const std::vector<uint8_t>& data, size_t output_frame
             if (avail == 0) {
                 stats.null_drained += samples;
             }
+        }
+
+        if (avail == 0 && pending_before == 0 && samples > 0) {
+            stats.held_frames_decoded++;
         }
 
         if (r == micro_mp3::MP3_STREAM_INFO_READY || r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
@@ -1371,6 +1378,23 @@ static bool test_partial_output() {
         cases.push_back({"stereo 44100 + mono 8000", combined, micro_mp3::MP3_EQ_FLAT});
     }
     {
+        // The last frame changes the format. With chunked input it arrives
+        // through the internal buffer, so the call that consumes its last bytes
+        // reports MP3_STREAM_INFO_CHANGED and holds the frame back undecoded;
+        // the drain loop must call again with no input to get it.
+        std::vector<uint8_t> combined = read_file("sine_stereo_44100.mp3");
+        std::vector<uint8_t> second = read_file("sine_mono_8000.mp3");
+        const size_t info_len = frame_length_at(second.data(), second.size());
+        CHECK(info_len > 0);
+        const size_t audio_len =
+            frame_length_at(second.data() + info_len, second.size() - info_len);
+        CHECK(audio_len > 0);
+        combined.insert(combined.end(), second.begin() + static_cast<std::ptrdiff_t>(info_len),
+                        second.begin() + static_cast<std::ptrdiff_t>(info_len + audio_len));
+        cases.push_back({"stereo 44100 + one mono 8000 frame", combined,
+                         micro_mp3::MP3_EQ_FLAT});
+    }
+    {
         // ID3v2 before the audio, ID3v1 after it: the last frame's pending
         // output goes out before the trailing tag is read
         std::vector<uint8_t> tagged = {'I', 'D', '3', 4, 0, 0, 0, 0, 1, 0};  // 128-byte body
@@ -1385,6 +1409,7 @@ static bool test_partial_output() {
 
     size_t compared = 0;
     size_t null_drain_runs = 0;
+    size_t held_frame_runs = 0;
     for (const Case& c : cases) {
         CHECK(!c.data.empty());
 
@@ -1438,17 +1463,25 @@ static bool test_partial_output() {
             }
             CHECK_EQ(stats.format_changes, ref_stats.format_changes);
             // Whatever was pending when the input ran out came out through the
-            // null-input drain
-            CHECK_EQ(stats.null_drained, stats.pending_at_input_end);
+            // null-input drain, plus the rest of any frame held back by a format
+            // change and decoded only after the input ran out
+            if (stats.held_frames_decoded == 0) {
+                CHECK_EQ(stats.null_drained, stats.pending_at_input_end);
+            } else {
+                CHECK(stats.null_drained >= stats.pending_at_input_end);
+                held_frame_runs++;
+            }
             if (stats.null_drained > 0) {
                 null_drain_runs++;
             }
             compared++;
         }
     }
-    // Guard against a vacuous pass, and make sure the null-input drain ran
+    // Guard against a vacuous pass, and make sure the null-input drain ran and a
+    // frame held back at the end of the input was decoded
     CHECK_EQ(compared, cases.size() * 5);
     CHECK(null_drain_runs > 0);
+    CHECK(held_frame_runs > 0);
     return true;
 }
 

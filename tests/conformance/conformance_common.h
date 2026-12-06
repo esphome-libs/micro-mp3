@@ -67,7 +67,9 @@ struct DecodeInfo {
 // MP3_MIN_OUTPUT_BUFFER_BYTES, a whole MP3 frame); a smaller buffer receives each
 // MP3 frame across several calls. chunk caps the input bytes offered per call
 // (the window grows while a partial frame needs more). After the input runs out,
-// pending output is drained with a null input.
+// the loop keeps calling with a null input until a call makes no progress: that
+// drains pending output, and decodes a frame the decoder held back when it
+// reported MP3_STREAM_INFO_CHANGED (which get_pending_samples() does not count).
 inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_t>& pcm,
                        DecodeInfo& info, size_t output_frames = 0, size_t chunk = SIZE_MAX) {
     micro_mp3::Mp3Decoder decoder;
@@ -88,7 +90,7 @@ inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_
     size_t remaining = bitstream.size();
     size_t window = chunk;
 
-    while (remaining > 0 || decoder.get_pending_samples() > 0) {
+    while (true) {
         const size_t avail = std::min(window, remaining);
         size_t consumed = 0;
         size_t samples = 0;

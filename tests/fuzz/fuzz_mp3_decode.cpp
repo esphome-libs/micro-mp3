@@ -292,8 +292,15 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
         size_t samples = 0;
         Mp3Result result = dec.decode(nullptr, 0, pcm.data(), out_size, consumed, samples);
         check_oracle(dec, result, consumed, 0, samples, out_size, header_ready, pending_before);
+        if (result == micro_mp3::MP3_STREAM_INFO_READY ||
+            result == micro_mp3::MP3_STREAM_INFO_CHANGED ||
+            result == micro_mp3::MP3_DECODE_ERROR) {
+            // A frame held back by a format change is decoded by the next call;
+            // a skipped frame leaves the rest of the buffer to flush
+            continue;
+        }
         if (result != micro_mp3::MP3_OK && result != micro_mp3::MP3_NEED_MORE_DATA) {
-            break;  // fatal or stream-info; nothing more to flush
+            break;  // fatal; nothing more to flush
         }
         if (samples == 0) {
             // Drained: the end of stream is never reported with output pending
