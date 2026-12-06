@@ -10,6 +10,7 @@ Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from Open
 ## Features
 
 - **Streaming decode**: Decodes directly from the caller's buffer when a complete MP3 frame is available, avoiding an intermediate copy. Falls back to internal buffering only when frames span chunk boundaries.
+- **Small output buffers**: Any output buffer of at least 32 frames (128 bytes for 16-bit stereo) works. A larger MP3 frame is output across several calls, resuming the synthesis filterbank where it stopped, so nothing is decoded twice.
 - **MP3 frame synchronization**: Built-in frame header parsing handles sync-word detection and frame-boundary alignment. No external demuxer needed.
 - **Metadata tag skipping**: Automatically detects and skips ID3v2 tags (leading or between chained tracks) and trailing ID3v1/APE tags, even when they span chunk boundaries.
 - **Gapless trimming**: Automatically removes encoder delay and end padding from files with a Xing/Info/LAME header, so output length matches the source audio.
@@ -79,6 +80,8 @@ mkdir build && cd build && cmake .. && make
 ./mp3_to_wav input.mp3 output.wav
 ```
 
+`--output-frames <n>` (32 to 1152) decodes into a buffer of that many frames, so a larger MP3 frame is output across several calls, and `--chunk-size <bytes>` sets how many input bytes are fed per chunk (default 4096).
+
 ## API Reference
 
 ### `Mp3Decoder`
@@ -87,7 +90,7 @@ mkdir build && cd build && cmake .. && make
 | ------ | ----------- |
 | `Mp3Decoder()` | Constructor, always succeeds, no allocations |
 | `~Mp3Decoder()` | Destructor, frees all resources |
-| `decode(input, input_len, output, output_size, bytes_consumed, samples_decoded)` | Decode one MP3 frame; see result codes below |
+| `decode(input, input_len, output, output_size, bytes_consumed, samples_decoded)` | Decode one MP3 frame, or output the pending part of the last one; see result codes below. `output_size` must hold at least 32 frames (`32 * channels * 2` bytes); `MP3_MIN_OUTPUT_BUFFER_BYTES` is recommended. `input` may be null when `input_len` is 0. See [Small Output Buffers](#small-output-buffers) |
 | `get_sample_rate()` | Sample rate in Hz (0 until first successful decode) |
 | `get_channels()` | Output channel count: 1 (mono) or 2 (stereo); 0 until first decode |
 | `get_bit_depth()` | Always 16 |
@@ -95,7 +98,8 @@ mkdir build && cd build && cmake .. && make
 | `get_bitrate()` | Bitrate in kbps (e.g., 128); may vary frame-to-frame for VBR |
 | `get_version()` | MPEG version: `MP3_MPEG1`, `MP3_MPEG2`, or `MP3_MPEG2_5` |
 | `get_samples_per_frame()` | PCM samples per channel per frame (1152 for MPEG1, 576 for MPEG2/2.5; 0 until first decode) |
-| `get_min_output_buffer_bytes()` | Always `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608) |
+| `get_min_output_buffer_bytes()` | Always `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608), the recommended size, which takes a whole MP3 frame per call. Despite the name, not the minimum (32 frames) |
+| `get_pending_samples()` | Decoded samples per channel not yet output (the unit of `samples_decoded`); nonzero only with a buffer smaller than an MP3 frame |
 | `set_equalizer(eq)` | Set equalizer preset; takes effect on next `decode()` call |
 | `get_equalizer()` | Current `Mp3Equalizer` preset |
 | `is_initialized()` | True once decoder memory has been allocated |
@@ -108,9 +112,9 @@ mkdir build && cd build && cmake .. && make
 | `MP3_OK` | 0 | Success; check `samples_decoded` |
 | `MP3_NEED_MORE_DATA` | 1 | Partial frame buffered; feed more data and call again |
 | `MP3_STREAM_INFO_READY` | 2 | Stream format parsed from header; no PCM yet; advance by `bytes_consumed` |
-| `MP3_INPUT_INVALID` | -1 | Null pointer or bad input |
+| `MP3_INPUT_INVALID` | -1 | Null `output`, or null `input` with a nonzero `input_len`. A null `input` with `input_len` 0 is valid: it supplies no new bytes |
 | `MP3_ALLOCATION_FAILED` | -2 | Memory allocation failed |
-| `MP3_OUTPUT_BUFFER_TOO_SMALL` | -3 | Output buffer too small for the decoded frame (recoverable; enlarge it and call again, the frame is retained). `MP3_MIN_OUTPUT_BUFFER_BYTES` always suffices |
+| `MP3_OUTPUT_BUFFER_TOO_SMALL` | -3 | Output buffer holds fewer than 32 frames (recoverable; enlarge it and call again, the frame and any pending output are retained). Any buffer of 128 bytes or more suffices |
 | `MP3_DECODE_ERROR` | -4 | Corrupt/invalid frame (recoverable; advance by `bytes_consumed`) |
 | `MP3_STREAM_INFO_CHANGED` | -5 | Sample rate, channels, or MPEG version changed mid-stream (recoverable; no PCM). Re-read the accessors, reconfigure, and call again |
 
@@ -122,8 +126,46 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 | -------- | ----- | ----------- |
 | `MP3_MAX_SAMPLES_PER_FRAME` | 1152 | Max PCM samples per channel per frame (MPEG1) |
 | `MP3_MAX_OUTPUT_CHANNELS` | 2 | Max output channels |
-| `MP3_MIN_OUTPUT_BUFFER_BYTES` | 4608 | Min output buffer size (1152 x 2ch x 2 bytes) |
+| `MP3_MIN_OUTPUT_BUFFER_BYTES` | 4608 | Recommended output buffer size (1152 x 2ch x 2 bytes): takes a whole MP3 frame of any stream per call. Despite the name, not the minimum, which is 32 frames |
 | `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size |
+
+### Small Output Buffers
+
+The output buffer may be smaller than an MP3 frame, down to 32 frames (`32 * channels * 2` bytes: 128 for stereo, 64 for mono), one step of the polyphase synthesis filterbank. `decode()` then outputs as many whole 32-frame steps as fit and returns `MP3_OK`. The following calls output the rest of that MP3 frame, consuming no input (`bytes_consumed` is 0), until `get_pending_samples()` is 0; then decoding continues with the next frame. Each MP3 frame is decoded once, so later calls only run the rest of its filterbank. `MP3_NEED_MORE_DATA`, a mid-stream `MP3_STREAM_INFO_CHANGED` and the end of stream (`MP3_OK` with no samples for an empty input) are returned only once nothing is pending.
+
+**Drain after the last input.** The last frame's input is consumed by the call that decodes it, so a loop that stops as soon as its input runs out loses whatever part of that frame did not fit. Keep calling with no new input (`input_len` 0; `input` may be null) until `get_pending_samples()` is 0:
+
+```cpp
+// A 256-frame stereo buffer, smaller than an MP3 frame
+int16_t pcm[256 * 2];
+
+// Each call outputs at most 256 frames
+while (input_len > 0 || decoder.get_pending_samples() > 0) {
+    size_t consumed = 0, samples = 0;
+    micro_mp3::Mp3Result result =
+        decoder.decode(input, input_len, reinterpret_cast<uint8_t*>(pcm), sizeof(pcm),
+                       consumed, samples);
+    input += consumed;
+    input_len -= consumed;
+    if (result == micro_mp3::MP3_STREAM_INFO_READY ||
+        result == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+        setup_pipeline(decoder.get_sample_rate(), decoder.get_channels());
+        continue;
+    }
+    if (result == micro_mp3::MP3_DECODE_ERROR) {
+        continue;  // Corrupt frame skipped, recoverable
+    }
+    if (result < 0) {
+        break;  // Handle the error; it consumes no input, so looping again would not progress
+    }
+    process_audio(pcm, samples, decoder.get_channels());
+    if (consumed == 0 && samples == 0) {
+        break;  // Nothing pending and no progress; refill the input here when streaming
+    }
+}
+```
+
+With a buffer of `MP3_MIN_OUTPUT_BUFFER_BYTES`, nothing is ever pending, and loops written for earlier versions need no change. Gapless trimming applies across the calls: `get_pending_samples()` excludes the samples it will drop.
 
 ### Equalizer Presets (`Mp3Equalizer`)
 
@@ -195,13 +237,13 @@ Each stream decodes on a single thread. Running a second stream on the other cor
 | ---------- | ---- | ----- |
 | Decoder state | ~21.3KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default |
 | Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes) |
-| PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) |
+| PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) recommended, down to 128 bytes for stereo (see [Small Output Buffers](#small-output-buffers)) |
 
 Total internal allocation: ~22.8KB (decoder state + input buffer). The PCM output buffer is caller-owned.
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, ID3v2 tag skipping, and gapless (Xing/LAME) trimming.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, ID3v2 tag skipping, gapless (Xing/LAME) trimming, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests
@@ -217,7 +259,7 @@ cmake -DENABLE_SANITIZERS=ON -B build && cmake --build build
 ./build/mp3_to_wav input.mp3 output.wav
 ```
 
-Add `-DENABLE_WERROR=ON` to either cmake command to treat warnings as errors (off by default). A libFuzzer harness lives in [tests/fuzz/](tests/fuzz/) for fuzzing the streaming decoder; see its README for build and run instructions. An ISO conformance gate lives in [tests/conformance/](tests/conformance/), decoding the ISO/IEC 11172-4 and 13818-4 Layer III vectors and comparing PCM against the reference output shipped with each vector at a full-accuracy PSNR and peak threshold; see its README for the accuracy criteria and how to run it.
+Add `-DENABLE_WERROR=ON` to either cmake command to treat warnings as errors (off by default). A libFuzzer harness lives in [tests/fuzz/](tests/fuzz/) for fuzzing the streaming decoder; see its README for build and run instructions. An ISO conformance gate lives in [tests/conformance/](tests/conformance/), decoding the ISO/IEC 11172-4 and 13818-4 Layer III vectors and comparing PCM against the reference output shipped with each vector at a full-accuracy PSNR and peak threshold; its `--partial` mode decodes every vector with small output buffers under the sanitizers and requires byte-identical output. See its README for the accuracy criteria and how to run it.
 
 ## License
 
