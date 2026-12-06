@@ -87,6 +87,8 @@ mkdir build && cd build && cmake .. && make
 
 `--output-frames <n>` (32 to 1152) decodes into a buffer of that many frames, so a larger MP3 frame is output across several calls, and `--chunk-size <bytes>` sets how many input bytes are fed per chunk (default 4096).
 
+A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO_CHANGED` (a mid-stream sample rate or channel count change). It prints a warning, keeps the audio decoded before the change in a valid WAV file, and exits with status 0; the rest of the input is not converted. A change before any audio is written (for example when the first header found was not the real stream's) instead restarts the WAV file in the new format.
+
 ## API Reference
 
 ### `Mp3Decoder`
