@@ -187,8 +187,9 @@ static size_t output_bytes(const micro_mp3::Mp3Decoder& decoder,
 }
 
 /// Decode all complete MP3 frames from a chunk of input data. A null `data`
-/// with `data_size` 0 drains the output still pending after the last chunk.
-/// Returns false on fatal error.
+/// with `data_size` 0 marks the end of the input: it keeps calling until a call
+/// makes no progress, which drains pending output and decodes anything still
+/// buffered. Returns false on fatal error.
 static bool decode_chunk(micro_mp3::Mp3Decoder& decoder, const uint8_t* data, size_t data_size,
                          std::vector<int16_t>& pcm_buffer, size_t output_frames,
                          std::unique_ptr<WavWriter>& wav_writer, const char* output_file,
@@ -196,9 +197,12 @@ static bool decode_chunk(micro_mp3::Mp3Decoder& decoder, const uint8_t* data, si
     size_t chunk_offset = 0;
 
     // Keep calling while output is pending: an MP3 frame larger than the output
-    // buffer is output across calls that consume no input, even after the last
-    // chunk (those calls pass a null input, valid with length 0).
-    while (chunk_offset < data_size || decoder.get_pending_samples() > 0) {
+    // buffer is output across calls that consume no input. After the last chunk
+    // (a null input, valid with length 0) keep calling even with nothing
+    // pending: a complete frame can still be buffered, for example behind bytes
+    // that looked like a tag and were not. The no-progress check below ends it.
+    const bool end_of_input = (data == nullptr);
+    while (end_of_input || chunk_offset < data_size || decoder.get_pending_samples() > 0) {
         size_t consumed = 0;
         size_t samples = 0;
 
