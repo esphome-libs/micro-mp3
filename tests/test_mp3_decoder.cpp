@@ -1518,9 +1518,9 @@ static bool decode_strict(const std::vector<uint8_t>& data, size_t chunk, size_t
     const size_t max_calls = 64 * (data.size() + 1024);
     bool input_done = false;
     while (calls++ < max_calls) {
-        const size_t end = (off < data.size()) ? std::min(data.size(), off + chunk) : off;
-        // Within a chunk, call until it is used up; then move to the next one
-        const size_t avail = end - off;
+        // Within a chunk, call until it is used up; then move to the next one.
+        // Clamp rather than add: off + chunk would wrap for chunk == SIZE_MAX.
+        const size_t avail = std::min(chunk, data.size() - off);
         size_t consumed = 0;
         size_t samples = 0;
         Mp3Result r = dec.decode(avail > 0 ? data.data() + off : nullptr, avail,
