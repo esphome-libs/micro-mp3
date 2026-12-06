@@ -199,6 +199,11 @@ extern "C"
          * INPUT/OUTPUT:
          * In: Inform decoder how much more room is available in the output buffer in int16 samples
          * Out: Size of the output frame in 16-bit words, This value depends on the mp3 version
+         *
+         * microMP3 CHANGE: pvmp3_framedecoder() writes no PCM; the frame's
+         * output stays pending for pvmp3_synthesize(). In: the room must hold
+         * one time step (32 samples per channel), else OUTPUT_BUFFER_TOO_SMALL.
+         * Out: the size of the frame's pending output.
          */
         int32     outputFrameSize;
 
@@ -217,13 +222,9 @@ extern "C"
 
 
         /*
-         * INPUT: (but what is pointed to is an output)
-         * Pointer to the output buffer to hold the 16-bit PCM audio samples.
-         * If the output is stereo, both left and right channels will be stored
-         * in this one buffer.
+         * microMP3 CHANGE: upstream's pOutputBuffer is removed. PCM is written
+         * by pvmp3_synthesize(), which takes the output pointer per call.
          */
-
-        int16       *pOutputBuffer;
 
     } tPVMP3DecoderExternal;
 

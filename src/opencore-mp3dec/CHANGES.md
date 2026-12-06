@@ -7,6 +7,60 @@ diff against the upstream tree linked above.
 
 ## Modified Files
 
+### Resumable synthesis: `pvmp3_framedecoder.cpp` / `.h`, `pvmp3_poly_phase_synthesis.cpp` / `.h`, `s_tmp3dec_file.h`, `pvmp3decoder_api.h`
+
+Upstream's `pvmp3_framedecoder()` wrote a whole MP3 frame of PCM in one call,
+so the output buffer had to hold the frame (4608 bytes for MPEG-1 stereo). The
+fork lets the caller take a frame in pieces as small as one polyphase synthesis
+time step (32 samples per channel), without decoding anything twice:
+
+1. `pvmp3_poly_phase_synthesis()` is split into
+   `pvmp3_poly_phase_synthesis_start()` (the equalizer, which copies the granule
+   from `work_buf_int32` into `circ_buffer`), `pvmp3_poly_phase_synthesis_steps()`
+   (time steps `[first, last)`, each a DCT-32 and a window) and
+   `pvmp3_poly_phase_synthesis_finish()` (the 480-value history `memmove`).
+   Each step's DCT runs in place on its own 32 entries of `circ_buffer`, and the
+   window reads only that step and older ones, so output can stop after any
+   step and resume at the next with nothing saved but the step index. The
+   steps function keeps upstream's two-steps-per-iteration loop, running one
+   step first when the count is odd, so a whole granule compiles to the same
+   loop as before.
+2. `pvmp3_framedecoder()` decodes the frame up to the synthesis filterbank and
+   writes no PCM. In each granule, every channel runs reorder, alias reduction
+   and the IMDCT; granule 0 also runs its equalizer. Granule 1 (MPEG-1 only) is
+   decoded in the same call and waits in `work_buf_int32`, which granule 0's
+   equalizer has freed, because its own equalizer overwrites the part of
+   `circ_buffer` that granule 0's steps still read. All bitstream reading,
+   `inputBufferUsedLength`, CRC and ancillary-data handling therefore stay in
+   the call that consumes the frame, and nothing refers to the caller's input
+   afterwards (main data is already copied into `mainDataBuffer`). The frame
+   is then pending: `synthGranulesLeft`, `synthStep` and `synthEqualizer` in
+   `tmp3dec_file` record where its output resumes and the equalizer granule 1
+   uses. `pvmp3_resetDecoder()` clears them.
+3. The new `pvmp3_synthesize(pMem, pOutBuffer, maxSteps)` writes up to
+   `maxSteps` pending time steps, for every channel, and returns how many it
+   wrote. At the end of granule 0 it keeps the history and runs granule 1's
+   equalizer.
+4. The output size check in `pvmp3_framedecoder()` requires room for one time
+   step (`32 * num_channels` samples) instead of the whole frame;
+   `outputFrameSize` still returns the frame's PCM size, now pending.
+   `pOutputBuffer` is removed from `tPVMP3DecoderExternal`, since
+   `pvmp3_synthesize()` takes the output pointer.
+
+One difference from upstream is on the last error path in
+`pvmp3_framedecoder()` (`inputBufferUsedLength > inputBufferCurrentLength`,
+checked after the DSP has run). Upstream had already synthesized the frame,
+advancing the filterbank history, before discarding its PCM; the fork leaves
+nothing pending there, so the history is not advanced. The path is
+unreachable with the wrapper (free-format frames are rejected, and the
+ancillary-data skip keeps `usedBits` within the predicted frame size, which
+never exceeds the buffer), and it is memory-safe either way.
+
+The arithmetic is unchanged, only reordered: the per-channel work no longer
+interleaves with the other channel's synthesis. A frame written in one piece is
+bit-identical to upstream's order, with every equalizer preset, and so is one
+written in pieces.
+
 ### `pvmp3_framedecoder.cpp`
 
 A side-info bounds guard in `pvmp3_framedecoder()`, a fix in the muted-frame

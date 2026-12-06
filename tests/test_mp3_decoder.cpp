@@ -426,13 +426,25 @@ static bool test_error_contract() {
     // zeroed them even on the early-return error paths.
     const size_t kPoison = 123;
 
-    // Null input and null output are rejected outright, with nothing consumed.
+    // Null input with bytes and null output are rejected outright, with nothing
+    // consumed.
     {
         Mp3Decoder dec;
         size_t consumed = kPoison;
         size_t samples = kPoison;
         Mp3Result r = dec.decode(nullptr, 16, out_ptr, out_size, consumed, samples);
         CHECK_EQ(r, micro_mp3::MP3_INPUT_INVALID);
+        CHECK_EQ(consumed, 0);
+        CHECK_EQ(samples, 0);
+    }
+    // A null input with no bytes is valid ("no new bytes"): before the probe it
+    // simply needs more data.
+    {
+        Mp3Decoder dec;
+        size_t consumed = kPoison;
+        size_t samples = kPoison;
+        Mp3Result r = dec.decode(nullptr, 0, out_ptr, out_size, consumed, samples);
+        CHECK_EQ(r, micro_mp3::MP3_NEED_MORE_DATA);
         CHECK_EQ(consumed, 0);
         CHECK_EQ(samples, 0);
     }
@@ -464,12 +476,12 @@ static bool test_error_contract() {
         }
         CHECK(probed);
 
-        // Output buffer below the documented minimum is rejected, consuming
-        // nothing and zeroing both out-params.
+        // Output buffer below the minimum (32 stereo frames, 128 bytes) is
+        // rejected, consuming nothing and zeroing both out-params.
         consumed = kPoison;
         samples = kPoison;
-        r = dec.decode(data.data() + off, data.size() - off, out_ptr,
-                       micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES - 1, consumed, samples);
+        r = dec.decode(data.data() + off, data.size() - off, out_ptr, (32 * 2 * 2) - 1, consumed,
+                       samples);
         CHECK_EQ(r, micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL);
         CHECK_EQ(consumed, 0);
         CHECK_EQ(samples, 0);
@@ -481,6 +493,15 @@ static bool test_error_contract() {
         CHECK_EQ(r, micro_mp3::MP3_OK);
         CHECK_EQ(consumed, 0);
         CHECK_EQ(samples, 0);
+
+        // So is a null input with no bytes.
+        consumed = kPoison;
+        samples = kPoison;
+        r = dec.decode(nullptr, 0, out_ptr, out_size, consumed, samples);
+        CHECK_EQ(r, micro_mp3::MP3_OK);
+        CHECK_EQ(consumed, 0);
+        CHECK_EQ(samples, 0);
+        CHECK_EQ(dec.get_pending_samples(), 0);
     }
     return true;
 }
@@ -531,19 +552,20 @@ static size_t frame_length_at(const uint8_t* data, size_t len) {
     return (coeff * bitrate * 1000) / rate + padding;
 }
 
-// decode() accepts an output buffer sized to the stream's actual per-frame
-// output (smaller than the MPEG1-stereo worst case for mono or MPEG2/2.5
-// streams) and rejects one int16_t below it. get_min_output_buffer_bytes() still
-// reports the worst case, which is always safe.
+// decode() accepts any output buffer that holds one polyphase synthesis time
+// step (32 frames: 32 * channels * 2 bytes) and rejects one int16_t below it.
+// get_min_output_buffer_bytes() still reports the whole-frame worst case, which
+// is the recommended size.
 static bool test_per_stream_output_buffer() {
     struct Case {
         const char* file;
-        size_t expected_min_bytes;  // get_samples_per_frame() * channels * 2
+        size_t expected_min_bytes;  // 32 * channels * 2
     };
     const Case cases[] = {
-        {"sine_mono_44100.mp3", 1152 * 1 * sizeof(int16_t)},   // MPEG1 mono   = 2304
-        {"sine_mono_8000.mp3", 576 * 1 * sizeof(int16_t)},     // MPEG2.5 mono = 1152
-        {"sine_stereo_22050.mp3", 576 * 2 * sizeof(int16_t)},  // MPEG2 stereo = 2304
+        {"sine_stereo_44100.mp3", 32 * 2 * sizeof(int16_t)},  // MPEG1 stereo   = 128
+        {"sine_mono_44100.mp3", 32 * 1 * sizeof(int16_t)},    // MPEG1 mono     = 64
+        {"sine_mono_8000.mp3", 32 * 1 * sizeof(int16_t)},     // MPEG2.5 mono   = 64
+        {"sine_stereo_22050.mp3", 32 * 2 * sizeof(int16_t)},  // MPEG2 stereo   = 128
     };
 
     for (const Case& c : cases) {
@@ -552,7 +574,7 @@ static bool test_per_stream_output_buffer() {
 
         Mp3Decoder dec;
 
-        // The reported minimum is the always-safe worst case, regardless of stream.
+        // The reported size is the recommended worst case, regardless of stream.
         CHECK_EQ(dec.get_min_output_buffer_bytes(), micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES);
 
         // Drive past the header probe with a worst-case buffer.
@@ -574,16 +596,14 @@ static bool test_per_stream_output_buffer() {
         }
         CHECK(probed);
 
-        // The always-safe minimum does not change after probing.
+        // The recommended size does not change after probing.
         CHECK_EQ(dec.get_min_output_buffer_bytes(), micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES);
 
-        // This stream's actual per-frame output is strictly smaller than the
-        // worst case, and decode() accepts a buffer sized exactly to it.
-        const size_t min_bytes = dec.get_samples_per_frame() * dec.get_channels() * sizeof(int16_t);
+        const size_t min_bytes = 32 * dec.get_channels() * sizeof(int16_t);
         CHECK_EQ(min_bytes, c.expected_min_bytes);
-        CHECK(min_bytes < micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES);
 
-        // One int16 below the per-frame size is rejected, nothing consumed.
+        // One int16 below 32 frames is rejected, nothing consumed. Sized exactly,
+        // so ASan traps any write past it.
         std::vector<int16_t> tight(min_bytes / sizeof(int16_t));
         uint8_t* tight_ptr = reinterpret_cast<uint8_t*>(tight.data());
         {
@@ -596,21 +616,26 @@ static bool test_per_stream_output_buffer() {
             CHECK_EQ(s2, 0);
         }
 
-        // A buffer of exactly the per-stream minimum decodes the rest of the
-        // stream without ever reporting TOO_SMALL, and yields real PCM.
+        // A buffer of exactly 32 frames decodes the rest of the stream without
+        // ever reporting TOO_SMALL, 32 frames at most per call, and yields real
+        // PCM.
         size_t total_samples = 0;
         const size_t max_calls = 64 * (data.size() + 1024);
-        for (size_t calls = 0; calls < max_calls && off < data.size(); calls++) {
-            r = dec.decode(data.data() + off, data.size() - off, tight_ptr, min_bytes, consumed,
-                           samples);
+        for (size_t calls = 0; calls < max_calls; calls++) {
+            const size_t avail = data.size() - off;
+            r = dec.decode(avail > 0 ? data.data() + off : nullptr, avail, tight_ptr, min_bytes,
+                           consumed, samples);
             CHECK(r != micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL);
             CHECK(r >= 0 || r == micro_mp3::MP3_DECODE_ERROR);  // recoverable at worst
+            CHECK(samples <= 32);
             off += consumed;
             total_samples += samples;
             if (consumed == 0 && samples == 0) {
                 break;  // no forward progress: end of stream
             }
         }
+        CHECK_EQ(off, data.size());
+        CHECK_EQ(dec.get_pending_samples(), 0);
         CHECK(total_samples > 0);
     }
     return true;

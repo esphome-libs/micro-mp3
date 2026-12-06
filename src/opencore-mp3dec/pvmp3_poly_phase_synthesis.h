@@ -86,10 +86,23 @@ extern "C"
 {
 #endif
 
-    void pvmp3_poly_phase_synthesis(tmp3dec_chan   *pChVars,
-    int32          numChannels,
-    e_equalization equalizerType,
-    int16          *outPcm);
+    /* Equalizer: copy the granule from work_buf_int32 into circ_buffer */
+    void pvmp3_poly_phase_synthesis_start(tmp3dec_chan   *pChVars,
+                                          e_equalization equalizerType);
+
+    /*
+     * Synthesize time steps [first, last) of the granule (0 <= first <= last <=
+     * FILTERBANK_BANDS), 32 samples each. outPcm points at this channel's first
+     * sample of step `first`; samples are interleaved numChannels apart.
+     */
+    void pvmp3_poly_phase_synthesis_steps(tmp3dec_chan   *pChVars,
+                                          int32          numChannels,
+                                          int32          first,
+                                          int32          last,
+                                          int16          *outPcm);
+
+    /* After the granule's last step: keep 480 values of filterbank history */
+    void pvmp3_poly_phase_synthesis_finish(tmp3dec_chan *pChVars);
 
 #ifdef __cplusplus
 }

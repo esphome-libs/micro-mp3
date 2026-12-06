@@ -119,10 +119,28 @@
 ; FUNCTION CODE
 ----------------------------------------------------------------------------*/
 
-void pvmp3_poly_phase_synthesis(tmp3dec_chan   *pChVars,
-                                int32          numChannels,
-                                e_equalization equalizerType,
-                                int16          *outPcm)
+/*
+ * microMP3 CHANGE: upstream's pvmp3_poly_phase_synthesis() ran a whole granule
+ * of one channel in a single call: the equalizer, all 18 time steps (a DCT-32
+ * and a window each, 32 samples out per step), then the history memmove. It is
+ * split into three parts so that output can stop after any time step and
+ * resume later, letting the caller take an MP3 frame in pieces as small as one
+ * step (32 samples per channel):
+ *
+ *   pvmp3_poly_phase_synthesis_start()  - equalizer: copies the granule from
+ *                                         work_buf_int32 into circ_buffer
+ *   pvmp3_poly_phase_synthesis_steps()  - time steps [first, last)
+ *   pvmp3_poly_phase_synthesis_finish() - keeps 480 values of history
+ *
+ * Each step's DCT runs in place on its own 32 entries of circ_buffer, and the
+ * window reads only that step and older ones, so stopping after step k and
+ * resuming at k + 1 needs nothing but the step index. The arithmetic is
+ * unchanged: a granule synthesized in pieces is bit-identical to one done in a
+ * single call.
+ */
+
+void pvmp3_poly_phase_synthesis_start(tmp3dec_chan   *pChVars,
+                                      e_equalization equalizerType)
 {
     /*
      *  Equalizer
@@ -130,58 +148,73 @@ void pvmp3_poly_phase_synthesis(tmp3dec_chan   *pChVars,
     pvmp3_equalizer(pChVars->circ_buffer,
                     equalizerType,
                     pChVars->work_buf_int32);
-
-
-    int16 * ptr_out = outPcm;
-
-
-    for (int32  band = 0; band < FILTERBANK_BANDS; band += 2)
-    {
-        int32 *inData  = &pChVars->circ_buffer[544 - (band<<5)];
-
-        /*
-         *   DCT 32
-         */
-
-        pvmp3_split(&inData[16]);
-
-        pvmp3_dct_16(&inData[16], 0);
-        pvmp3_dct_16(inData, 1);     // Even terms
-
-        pvmp3_merge_in_place_N32(inData);
-
-        pvmp3_polyphase_filter_window(inData,
-                                      ptr_out,
-                                      numChannels);
-
-        inData  -= SUBBANDS_NUMBER;
-
-        /*
-         *   DCT 32
-         */
-
-        pvmp3_split(&inData[16]);
-
-        pvmp3_dct_16(&inData[16], 0);
-        pvmp3_dct_16(inData, 1);     // Even terms
-
-        pvmp3_merge_in_place_N32(inData);
-
-        pvmp3_polyphase_filter_window(inData,
-                                      ptr_out + (numChannels << 5),
-                                      numChannels);
-
-        ptr_out += (numChannels << 6);
-
-        inData  -= SUBBANDS_NUMBER;
-
-    }/* end band loop */
-
-    pv_memmove(&pChVars->circ_buffer[576],
-               pChVars->circ_buffer,
-               480*sizeof(*pChVars->circ_buffer));
-
 }
 
 
+/* One time step: DCT-32 in place on its 32 subband samples, then the window */
+static inline void pvmp3_poly_phase_synthesis_step(int32 *inData,
+                                                   int16 *outPcm,
+                                                   int32 numChannels)
+{
+    /*
+     *   DCT 32
+     */
 
+    pvmp3_split(&inData[16]);
+
+    pvmp3_dct_16(&inData[16], 0);
+    pvmp3_dct_16(inData, 1);     // Even terms
+
+    pvmp3_merge_in_place_N32(inData);
+
+    pvmp3_polyphase_filter_window(inData,
+                                  outPcm,
+                                  numChannels);
+}
+
+
+void pvmp3_poly_phase_synthesis_steps(tmp3dec_chan   *pChVars,
+                                      int32          numChannels,
+                                      int32          first,
+                                      int32          last,
+                                      int16          *outPcm)
+{
+    /* step k's subband samples sit at circ_buffer[544 - 32*k], k = 0..17 */
+    int32 *inData = &pChVars->circ_buffer[544 - (first << 5)];
+    int32 *end    = &pChVars->circ_buffer[544 - (last << 5)];
+
+    /*
+     * Two steps per iteration, as upstream's loop did, so a whole granule
+     * compiles to the same loop. An odd step count runs one step first.
+     */
+    if ((last - first) & 1)
+    {
+        pvmp3_poly_phase_synthesis_step(inData, outPcm, numChannels);
+
+        outPcm  += (numChannels << 5);
+        inData  -= SUBBANDS_NUMBER;
+    }
+
+    while (inData != end)
+    {
+        pvmp3_poly_phase_synthesis_step(inData,
+                                        outPcm,
+                                        numChannels);
+
+        pvmp3_poly_phase_synthesis_step(inData - SUBBANDS_NUMBER,
+                                        outPcm + (numChannels << 5),
+                                        numChannels);
+
+        outPcm  += (numChannels << 6);
+        inData  -= 2 * SUBBANDS_NUMBER;
+
+    }/* end step loop */
+}
+
+
+void pvmp3_poly_phase_synthesis_finish(tmp3dec_chan *pChVars)
+{
+    pv_memmove(&pChVars->circ_buffer[576],
+               pChVars->circ_buffer,
+               480*sizeof(*pChVars->circ_buffer));
+}

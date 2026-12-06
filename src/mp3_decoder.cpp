@@ -71,6 +71,15 @@ void mp3_free(void* ptr) {
 #endif
 }
 
+// One polyphase synthesis time step: the smallest piece of output the decoder
+// writes, and so the smallest output buffer decode() accepts (in frames, one
+// int16 sample per channel each). An MP3 frame holds 18 steps per granule.
+constexpr size_t SYNTHESIS_STEP_FRAMES = 32;
+
+// Stands in for a null input with input_len 0 ("no new bytes"), so the paths
+// that copy zero input bytes never pass a null pointer to memcpy.
+constexpr uint8_t NO_INPUT = 0;
+
 // MP3 frame sync word: 11 bits set. The first byte is all ones and the top
 // three bits of the second byte are ones.
 constexpr uint8_t MP3_SYNC_BYTE0 = 0xFF;
@@ -175,8 +184,13 @@ Mp3Result Mp3Decoder::decode(const uint8_t* input, size_t input_len, uint8_t* ou
     bytes_consumed = 0;
     samples_decoded = 0;
 
-    if (!input || !output) {
+    // A null input with no bytes is valid: it supplies no new input, which is
+    // how a caller drains pending output after its last chunk.
+    if (!output || (!input && input_len > 0)) {
         return MP3_INPUT_INVALID;
+    }
+    if (!input) {
+        input = &NO_INPUT;
     }
 
     // Lazy init on first decode call
@@ -185,6 +199,22 @@ Mp3Result Mp3Decoder::decode(const uint8_t* input, size_t input_len, uint8_t* ou
         if (init_result != MP3_OK) {
             return init_result;
         }
+    }
+
+    // Pending output from the last decoded frame goes out first, before any
+    // input is read (and so before the tag, end-of-stream and format-change
+    // checks below): NEED_MORE_DATA and end of stream are reported only once
+    // nothing is pending.
+    if (this->pending_steps_ > 0) {
+        const size_t capacity = output_size / (this->output_channels_ * sizeof(int16_t));
+        if (capacity < SYNTHESIS_STEP_FRAMES) {
+            return MP3_OUTPUT_BUFFER_TOO_SMALL;
+        }
+        samples_decoded = this->emit_pending(reinterpret_cast<int16_t*>(output), capacity);
+        if (samples_decoded > 0 || this->pending_steps_ > 0) {
+            return MP3_OK;
+        }
+        // Everything that was pending fell in a gapless trim; go on to the input
     }
 
     // Metadata tag skipping: skip non-audio bytes before they reach the
@@ -366,22 +396,23 @@ Mp3Result Mp3Decoder::decode(const uint8_t* input, size_t input_len, uint8_t* ou
         return MP3_OK;
     }
 
-    // The per-frame requirement can fall below MP3_MIN_OUTPUT_BUFFER_BYTES for
-    // mono or MPEG2/2.5 streams, so check that rather than the worst case, and
-    // reject a too-small buffer before setting up the decode. version_ and
-    // output_channels_ hold the established stream format. A mid-stream change
-    // is not visible yet here; detect_format_change catches it during the
-    // decode and returns MP3_STREAM_INFO_CHANGED without decoding the frame, so
-    // the caller reconfigures and retries. This check then re-runs against the
-    // new format before that frame is decoded. OpenCore re-checks the bound as
-    // a backstop (see setup_decode_ext).
-    if (output_size < this->get_samples_per_frame() * this->output_channels_ * sizeof(int16_t)) {
+    // The output must hold one synthesis time step (32 frames); whatever part
+    // of the MP3 frame does not fit stays pending for the next calls. Reject a
+    // too-small buffer before setting up the decode. output_channels_ holds the
+    // established stream format. A mid-stream change is not visible yet here;
+    // detect_format_change catches it during the decode and returns
+    // MP3_STREAM_INFO_CHANGED without decoding the frame, so the caller
+    // reconfigures and retries. This check then re-runs against the new format
+    // before that frame is decoded. OpenCore re-checks the bound as a backstop
+    // (see setup_decode_ext).
+    const size_t capacity = output_size / (this->output_channels_ * sizeof(int16_t));
+    if (capacity < SYNTHESIS_STEP_FRAMES) {
         return MP3_OUTPUT_BUFFER_TOO_SMALL;
     }
 
     // Set up the decoder external struct for this frame
     tPVMP3DecoderExternal ext;
-    this->setup_decode_ext(ext, output, output_size);
+    this->setup_decode_ext(ext, output_size);
 
     bool frame_decoded = false;
     Mp3Result result = MP3_OK;
@@ -396,13 +427,24 @@ Mp3Result Mp3Decoder::decode(const uint8_t* input, size_t input_len, uint8_t* ou
         return result;
     }
 
-    this->finalize_decode(ext, samples_decoded);
+    this->finalize_decode(ext);
+    samples_decoded = this->emit_pending(reinterpret_cast<int16_t*>(output), capacity);
     return MP3_OK;
 }
 
 // ============================================================================
 // Accessors
 // ============================================================================
+
+size_t Mp3Decoder::get_pending_samples() const {
+    size_t frames = this->pending_steps_ * SYNTHESIS_STEP_FRAMES;
+    // Frames still inside the gapless start or end trim are never output
+    frames -= std::min(frames, this->start_skip_remaining_);
+    if (this->end_trim_active_) {
+        frames = std::min(frames, this->output_samples_remaining_);
+    }
+    return frames;
+}
 
 size_t Mp3Decoder::get_samples_per_frame() const {
     if (!this->probe_done_) {
@@ -429,6 +471,7 @@ void Mp3Decoder::reset() {
     this->input_buffer_fill_ = 0;
     this->expected_frame_length_ = 0;
     this->expected_frame_info_ = Mp3FrameInfo{};
+    this->pending_steps_ = 0;
     this->pending_tag_ = PendingTag::NONE;
     this->tag_skip_remaining_ = 0;
     this->start_skip_remaining_ = 0;
@@ -471,12 +514,12 @@ Mp3Result Mp3Decoder::initialize() {
     ext.inputBufferUsedLength = 0;
     ext.equalizerType = flat;
     ext.crcEnabled = 0;
-    ext.pOutputBuffer = nullptr;  // Will be set per decode call
     ext.outputFrameSize = 0;
 
     pvmp3_InitDecoder(&ext, this->decoder_memory_);
 
     this->input_buffer_fill_ = 0;
+    this->pending_steps_ = 0;
     this->pending_tag_ = PendingTag::NONE;
     this->tag_skip_remaining_ = 0;
     this->start_skip_remaining_ = 0;
@@ -968,7 +1011,7 @@ bool Mp3Decoder::detect_format_change(const Mp3FrameInfo& info) {
     return true;
 }
 
-void Mp3Decoder::setup_decode_ext(tPVMP3DecoderExternal& ext, uint8_t* output, size_t output_size) {
+void Mp3Decoder::setup_decode_ext(tPVMP3DecoderExternal& ext, size_t output_size) {
     std::memset(&ext, 0, sizeof(ext));
 
     ext.inputBufferUsedLength = 0;
@@ -978,15 +1021,15 @@ void Mp3Decoder::setup_decode_ext(tPVMP3DecoderExternal& ext, uint8_t* output, s
     // info; unprotected frames (no protection bit) are unaffected, so this is
     // free for the streams almost every encoder produces.
     ext.crcEnabled = 1;
-    ext.pOutputBuffer = reinterpret_cast<int16*>(output);
 
     // Declare the caller's output capacity in int16 samples, capped at the
     // worst-case frame: no frame needs more, and the cap keeps the size_t to
-    // int32 conversion in range for an outsized buffer. OpenCore checks this
-    // against its computed per-frame size right after parsing the header and
-    // returns OUTPUT_BUFFER_TOO_SMALL before running any DSP or writing any
-    // PCM, so it cannot overrun a buffer smaller than that worst case. This
-    // backstops the size check in decode().
+    // int32 conversion in range for an outsized buffer. OpenCore checks it
+    // holds one synthesis time step for the frame's channel count right after
+    // parsing the header, and returns OUTPUT_BUFFER_TOO_SMALL before running
+    // any DSP or consuming the frame. This backstops the size check in
+    // decode(). OpenCore writes no PCM itself; emit_pending() writes it with
+    // pvmp3_synthesize(), bounded by the same capacity.
     ext.outputFrameSize =
         static_cast<int32>(std::min(output_size, MP3_MIN_OUTPUT_BUFFER_BYTES) / sizeof(int16_t));
 }
@@ -1250,10 +1293,7 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
     return MP3_DECODE_ERROR;
 }
 
-void Mp3Decoder::finalize_decode(tPVMP3DecoderExternal& ext, size_t& samples_decoded) {
-    // outputFrameSize is the total number of int16 samples written (both channels for stereo).
-    // Convert to per-channel sample count.
-    size_t total_samples = static_cast<size_t>(ext.outputFrameSize);
+void Mp3Decoder::finalize_decode(const tPVMP3DecoderExternal& ext) {
     uint8_t num_channels = static_cast<uint8_t>(ext.num_channels);
 
     // Update stream properties
@@ -1271,39 +1311,78 @@ void Mp3Decoder::finalize_decode(tPVMP3DecoderExternal& ext, size_t& samples_dec
 
     this->version_ = static_cast<Mp3Version>(ext.version);
 
-    // Per-channel sample count
-    size_t per_channel = 0;
-    if (num_channels > 0 && total_samples > 0) {
-        per_channel = total_samples / num_channels;
-    } else {
-        per_channel = total_samples;
-    }
+    // OpenCore left the frame's PCM pending (outputFrameSize int16 samples,
+    // all channels): 18 synthesis time steps per granule. emit_pending()
+    // writes it out.
+    this->pending_steps_ = static_cast<uint8_t>(static_cast<size_t>(ext.outputFrameSize) /
+                                                (SYNTHESIS_STEP_FRAMES * this->output_channels_));
+}
 
-    // Gapless start trim: drop leading samples (encoder delay + decoder delay)
-    // by shifting the remainder of this frame to the front of the output buffer.
-    // A whole frame may fall entirely within the skip region, yielding 0 samples.
-    if (this->start_skip_remaining_ > 0 && per_channel > 0 && num_channels > 0) {
-        size_t skip = std::min(this->start_skip_remaining_, per_channel);
-        size_t kept = per_channel - skip;
-        if (kept > 0) {
-            int16_t* out = reinterpret_cast<int16_t*>(ext.pOutputBuffer);
-            std::memmove(out, out + (skip * num_channels), kept * num_channels * sizeof(int16_t));
+size_t Mp3Decoder::emit_pending(int16_t* output, size_t capacity) {
+    const size_t channels = this->output_channels_;
+    size_t written = 0;  // Frames kept at the start of output
+
+    while (this->pending_steps_ > 0) {
+        size_t steps =
+            std::min<size_t>(this->pending_steps_, (capacity - written) / SYNTHESIS_STEP_FRAMES);
+        if (steps == 0) {
+            break;  // Output full; the rest stays pending
         }
-        this->start_skip_remaining_ -= skip;
-        per_channel = kept;
-    }
 
-    // Gapless end trim: cap total emitted samples at the length derived from the
-    // Xing frame count, dropping the trailing encoder padding. Active only when
-    // the frame count armed it; otherwise the end is left untouched.
-    if (this->end_trim_active_) {
-        if (per_channel > this->output_samples_remaining_) {
-            per_channel = this->output_samples_remaining_;
+        // Gapless start trim: synthesize the whole steps that fall inside it
+        // over the start of the output, then drop them. Every step must still
+        // be synthesized, since it feeds the filterbank history of the steps
+        // after it. The start trim comes before any kept output, so written is
+        // 0 here and nothing kept is overwritten.
+        if (this->start_skip_remaining_ >= SYNTHESIS_STEP_FRAMES) {
+            steps = std::min(steps, this->start_skip_remaining_ / SYNTHESIS_STEP_FRAMES);
+            this->synthesize(output, steps);
+            this->start_skip_remaining_ -= steps * SYNTHESIS_STEP_FRAMES;
+            continue;
         }
-        this->output_samples_remaining_ -= per_channel;
+
+        // Gapless end trim spent: the rest of the stream is padding. Synthesize
+        // and drop it the same way, but only once no kept output would be
+        // overwritten; otherwise the next call drops it.
+        if (this->end_trim_active_ && this->output_samples_remaining_ == 0) {
+            if (written > 0) {
+                break;
+            }
+            this->synthesize(output, steps);
+            continue;
+        }
+
+        int16_t* dest = output + (written * channels);
+        this->synthesize(dest, steps);
+        size_t frames = steps * SYNTHESIS_STEP_FRAMES;
+
+        // The last part of the start trim, less than one step: shift the kept
+        // part of the step down over it
+        if (this->start_skip_remaining_ > 0) {
+            const size_t skip = this->start_skip_remaining_;
+            frames -= skip;
+            std::memmove(dest, dest + (skip * channels), frames * channels * sizeof(int16_t));
+            this->start_skip_remaining_ = 0;
+        }
+
+        // Gapless end trim: cap the total output at the length derived from
+        // the Xing frame count, dropping the trailing encoder padding. Active
+        // only when the frame count armed it.
+        if (this->end_trim_active_) {
+            frames = std::min(frames, this->output_samples_remaining_);
+            this->output_samples_remaining_ -= frames;
+        }
+
+        written += frames;
     }
 
-    samples_decoded = per_channel;
+    return written;
+}
+
+void Mp3Decoder::synthesize(int16_t* output, size_t steps) {
+    // steps <= pending_steps_ (at most 36), so pvmp3_synthesize writes all of them
+    pvmp3_synthesize(this->decoder_memory_, output, static_cast<int32>(steps));
+    this->pending_steps_ = static_cast<uint8_t>(this->pending_steps_ - steps);
 }
 
 }  // namespace micro_mp3
