@@ -34,6 +34,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "micro_mp3/mp3_decoder.h"
+#include "sdkconfig.h"
 #include "test_audio_mp3_128k.h"
 #include "test_audio_mp3_320k.h"
 #include "test_audio_mp3_64k.h"
@@ -46,8 +47,14 @@
 
 static const char* const TAG = "DECODE_BENCH";
 
+// The plain ESP32 cannot keep three or more concurrent streams near real time, so it stops at two.
+// Define DECODE_BENCH_MAX_CONCURRENT_TASKS at build time to override.
 #ifndef DECODE_BENCH_MAX_CONCURRENT_TASKS
+#if CONFIG_IDF_TARGET_ESP32
+#define DECODE_BENCH_MAX_CONCURRENT_TASKS 2
+#else
 #define DECODE_BENCH_MAX_CONCURRENT_TASKS 4
+#endif
 #endif
 
 static const int MAX_CONCURRENT_TASKS = DECODE_BENCH_MAX_CONCURRENT_TASKS;

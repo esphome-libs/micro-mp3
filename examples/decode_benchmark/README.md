@@ -1,6 +1,6 @@
 # ESP32 MP3 Decode Benchmark
 
-Benchmarks MP3 decoding performance by decoding three 30-second MP3 clips in a loop, reporting per-frame timing statistics (min/max/avg/stddev). Tests 64kbps, 128kbps, and 320kbps bitrates. Demonstrates concurrent decoding with independent decoder instances across up to 4 tasks pinned to alternating cores.
+Benchmarks MP3 decoding performance by decoding three 30-second MP3 clips in a loop, reporting per-frame timing statistics (min/max/avg/stddev). Tests 64kbps, 128kbps, and 320kbps bitrates. Demonstrates concurrent decoding with independent decoder instances across up to 4 tasks (2 on the ESP32) pinned to alternating cores.
 
 ## Features
 
@@ -10,7 +10,7 @@ Benchmarks MP3 decoding performance by decoding three 30-second MP3 clips in a l
   - **320 kbps**: stereo (~1174KB)
 - Per-frame timing with statistical analysis
 - Setup vs. decode time split, plus per-decoder memory footprint (single-task runs)
-- Concurrent decoding demonstration with 1, 2, 3, and 4 independent decode tasks
+- Concurrent decoding demonstration with 1, 2, 3, and 4 independent decode tasks (1 and 2 on the ESP32)
 - Tasks pinned to alternating cores (task 0 → core 0, task 1 → core 1, etc.)
 - Pre-configured for maximum performance (240MHz, 360MHz on the P4, PSRAM, `-O2`)
 
@@ -18,50 +18,41 @@ Benchmarks MP3 decoding performance by decoding three 30-second MP3 clips in a l
 
 ### Prerequisites
 
-- **PlatformIO** (recommended) OR ESP-IDF
+- ESP-IDF (CI builds with v5.5)
 - ESP32, ESP32-S3, or ESP32-P4 development board with PSRAM
 
-### Option 1: PlatformIO (Recommended)
+### Build and Flash
+
+The project takes the library from this repository through `EXTRA_COMPONENT_DIRS` in `CMakeLists.txt`. ESP-IDF names a component after its directory, so the repository checkout must be named micro-mp3, the default git clone name. From this directory, with one build directory per target:
 
 ```bash
-cd examples/decode_benchmark
-
-# Build and upload (choose your target)
-pio run -e esp32 -t upload -t monitor
-pio run -e esp32s3 -t upload -t monitor
-pio run -e esp32p4 -t upload -t monitor
+# ESP32, ESP32-S3 or ESP32-P4
+idf.py -B build/esp32s3 -DSDKCONFIG=build/esp32s3/sdkconfig set-target esp32s3 build
+idf.py -B build/esp32s3 -p /dev/ttyUSB0 flash monitor
 ```
 
-The PlatformIO configuration uses the parent microMP3 repository as a component, so no additional setup is required.
-
-### Option 2: Native ESP-IDF
-
-```bash
-cd examples/decode_benchmark
-idf.py set-target esp32    # or esp32s3, esp32p4
-idf.py build
-idf.py flash monitor
-```
+ESP-IDF adds the target's `sdkconfig.defaults.<target>` on its own. Each build keeps its `sdkconfig` in its build directory, so targets build side by side; after the first build, `-B` alone finds the right one.
 
 ### Configuration Options
 
-#### PlatformIO
+The default configuration is optimized for maximum performance. To customize, edit `sdkconfig.defaults` (all targets) or `sdkconfig.defaults.<target>`, then delete that target's `build/<target>/sdkconfig` so the next build picks up the change.
 
-The default configuration is optimized for maximum performance. To customize:
-
-1. Edit `sdkconfig.defaults` to change MP3-specific settings
-2. Use `pio run -t menuconfig` for full ESP-IDF configuration
-
-To cap the benchmark's task count (for example, on a single-core ESP32 that cannot sustain more than one concurrent stream), set the `DECODE_BENCH_MAX_CONCURRENT_TASKS` build flag:
-
-```ini
-build_flags = -DDECODE_BENCH_MAX_CONCURRENT_TASKS=1
-```
-
-#### Native ESP-IDF
+The benchmark runs up to 4 concurrent tasks, or 2 on the ESP32. To set a different cap (for example, 1 on a board that cannot sustain more than one concurrent stream), pass `DECODE_BENCH_MAX_CONCURRENT_TASKS` when configuring:
 
 ```bash
-idf.py menuconfig
+idf.py -B build/esp32 -DSDKCONFIG=build/esp32/sdkconfig -DDECODE_BENCH_MAX_CONCURRENT_TASKS=1 set-target esp32 build
+```
+
+The value stays in that build directory's CMake cache, so later builds there keep it. To return to the default, clear it (or delete the build directory):
+
+```bash
+idf.py -B build/esp32 -DDECODE_BENCH_MAX_CONCURRENT_TASKS= reconfigure
+```
+
+For the full ESP-IDF configuration:
+
+```bash
+idf.py -B build/esp32s3 menuconfig
 ```
 
 Navigate to **Component config → microMP3 Decoder** to adjust:
@@ -70,7 +61,7 @@ Navigate to **Component config → microMP3 Decoder** to adjust:
 
 ## Expected Output
 
-Each iteration tests all three clips with 1, 2, 3, and 4 concurrent tasks, followed by a summary:
+Each iteration tests all three clips with 1, 2, 3, and 4 concurrent tasks (1 and 2 on the ESP32), followed by a summary:
 
 ```text
 I (1242) DECODE_BENCH: === ESP32 MP3 Decode Benchmark ===
@@ -188,7 +179,9 @@ The P4 decodes about 1.6x faster per stream than the S3 and scales nearly linear
 
 #### ESP32 (240 MHz, quad PSRAM)
 
-The plain single-core-class ESP32 caps the benchmark at two tasks via `-DDECODE_BENCH_MAX_CONCURRENT_TASKS=2` in `platformio.ini`; it cannot sustain real-time with three or more concurrent streams.
+The benchmark stops at two tasks on the ESP32 (`DECODE_BENCH_MAX_CONCURRENT_TASKS` defaults to 2 when `CONFIG_IDF_TARGET_ESP32` is set); it cannot sustain real-time with three or more concurrent streams.
+
+These numbers were measured with flash and PSRAM at 40 MHz. `sdkconfig.defaults.esp32` now runs flash at 80 MHz in DIO mode, which ESP-IDF requires before it allows 80 MHz PSRAM (at 40 MHz flash, `CONFIG_SPIRAM_SPEED_80M` silently falls back to 40 MHz), so the current build should run faster than the tables show. Before using these clocks in an application, note that some ESP32-WROVER-B and -E batches run flash at 80 MHz but PSRAM only at 40 MHz, and fail at boot with "PSRAM chip not found or not supported". Set `CONFIG_SPIRAM_SPEED_40M=y` on those boards.
 
 **MP3 64kbps (48kHz stereo)**:
 

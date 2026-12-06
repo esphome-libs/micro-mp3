@@ -217,32 +217,37 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1
         run: ./tests/fuzz/build-standalone/fuzz_mp3_decode
 
-  platformio:
-    name: PlatformIO Build
+  # The ESP32 apps in examples/, built as their READMEs build them: one build directory per
+  # target with its sdkconfig inside (ESP-IDF adds the target's sdkconfig.defaults.<target>).
+  esp-idf:
+    name: ESP-IDF Build (${{ matrix.example }})
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    container: espressif/idf:v5.5.6
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - example: decode_benchmark
+            builds: esp32 esp32s3 esp32p4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Cache PlatformIO
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.platformio
-            examples/decode_benchmark/.pio
-          key: pio-decode_benchmark-${{ hashFiles('examples/decode_benchmark/platformio.ini') }}
-          restore-keys: |
-            pio-decode_benchmark-
-
-      - name: Install PlatformIO
-        run: pip install platformio
-
-      - name: Build decode_benchmark
-        run: pio run -d examples/decode_benchmark
+      - name: Build ${{ matrix.example }}
+        shell: bash
+        env:
+          EXAMPLE: ${{ matrix.example }}
+          BUILDS: ${{ matrix.builds }}
+        run: |
+          # The container runs as root over a checkout owned by the runner user; without this,
+          # ESP-IDF's git describe for the project version fails as a dubious-ownership error.
+          git config --global --add safe.directory '*'
+          . "$IDF_PATH/export.sh"
+          cd "examples/$EXAMPLE"
+          for b in $BUILDS; do
+            echo "Building $b"
+            idf.py -B "build/$b" -DSDKCONFIG="build/$b/sdkconfig" set-target "$b" build
+          done
 
   # Single aggregating status for branch protection: require only "CI success" instead of every job.
   # always() so it reports even when a job fails; skipped dependencies are treated as passing (only
@@ -260,7 +265,7 @@ jobs:
       - conformance
       - conformance-partial
       - fuzz
-      - platformio
+      - esp-idf
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
