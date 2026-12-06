@@ -43,7 +43,11 @@ The benchmark runs up to 4 concurrent tasks, or 2 on the ESP32. To set a differe
 idf.py -B build/esp32 -DSDKCONFIG=build/esp32/sdkconfig -DDECODE_BENCH_MAX_CONCURRENT_TASKS=1 set-target esp32 build
 ```
 
-The value stays in that build directory's CMake cache, so later builds there keep it. Pass `-UDECODE_BENCH_MAX_CONCURRENT_TASKS` (or delete the build directory) to return to the default.
+The value stays in that build directory's CMake cache, so later builds there keep it. To return to the default, clear it (or delete the build directory):
+
+```bash
+idf.py -B build/esp32 -DDECODE_BENCH_MAX_CONCURRENT_TASKS= reconfigure
+```
 
 For the full ESP-IDF configuration:
 
