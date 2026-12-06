@@ -24,7 +24,10 @@ time step (32 samples per channel), without decoding anything twice:
    step and resume at the next with nothing saved but the step index. The
    steps function keeps upstream's two-steps-per-iteration loop, running one
    step first when the count is odd, so a whole granule compiles to the same
-   loop as before.
+   loop as before. Its cursor runs one 32-entry block above the step it
+   synthesizes, so the loop ends at `&circ_buffer[0]`; upstream's cursor ended
+   at `&circ_buffer[-32]`, a pointer before the array (undefined behavior even
+   though it was never dereferenced).
 2. `pvmp3_framedecoder()` decodes the frame up to the synthesis filterbank and
    writes no PCM. In each granule, every channel runs reorder, alias reduction
    and the IMDCT; granule 0 also runs its equalizer. Granule 1 (MPEG-1 only) is

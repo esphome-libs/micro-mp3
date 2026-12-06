@@ -179,9 +179,15 @@ void pvmp3_poly_phase_synthesis_steps(tmp3dec_chan   *pChVars,
                                       int32          last,
                                       int16          *outPcm)
 {
-    /* step k's subband samples sit at circ_buffer[544 - 32*k], k = 0..17 */
-    int32 *inData = &pChVars->circ_buffer[544 - (first << 5)];
-    int32 *end    = &pChVars->circ_buffer[544 - (last << 5)];
+    /*
+     * Step k's subband samples sit at circ_buffer[544 - 32*k], k = 0..17. The
+     * cursor points one step-sized block above the next step to run, so it
+     * ends at &circ_buffer[0] after step 17: running step k at the cursor
+     * itself would end the loop at &circ_buffer[-32], a pointer before the
+     * array, which is undefined behavior even if never dereferenced.
+     */
+    int32 *next = &pChVars->circ_buffer[576 - (first << 5)];
+    int32 *end  = &pChVars->circ_buffer[576 - (last << 5)];
 
     /*
      * Two steps per iteration, as upstream's loop did, so a whole granule
@@ -189,24 +195,24 @@ void pvmp3_poly_phase_synthesis_steps(tmp3dec_chan   *pChVars,
      */
     if ((last - first) & 1)
     {
-        pvmp3_poly_phase_synthesis_step(inData, outPcm, numChannels);
+        pvmp3_poly_phase_synthesis_step(next - SUBBANDS_NUMBER, outPcm, numChannels);
 
         outPcm  += (numChannels << 5);
-        inData  -= SUBBANDS_NUMBER;
+        next    -= SUBBANDS_NUMBER;
     }
 
-    while (inData != end)
+    while (next != end)
     {
-        pvmp3_poly_phase_synthesis_step(inData,
+        pvmp3_poly_phase_synthesis_step(next - SUBBANDS_NUMBER,
                                         outPcm,
                                         numChannels);
 
-        pvmp3_poly_phase_synthesis_step(inData - SUBBANDS_NUMBER,
+        pvmp3_poly_phase_synthesis_step(next - 2 * SUBBANDS_NUMBER,
                                         outPcm + (numChannels << 5),
                                         numChannels);
 
         outPcm  += (numChannels << 6);
-        inData  -= 2 * SUBBANDS_NUMBER;
+        next    -= 2 * SUBBANDS_NUMBER;
 
     }/* end step loop */
 }
