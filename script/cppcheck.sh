@@ -49,6 +49,7 @@ cppcheck \
     -i tests/conformance/build \
     -i host_examples/mp3_to_wav/build \
     -i examples/decode_benchmark/.pio \
+    -i examples/decode_benchmark/build \
     -I include \
     -I src/opencore-mp3dec \
     src \

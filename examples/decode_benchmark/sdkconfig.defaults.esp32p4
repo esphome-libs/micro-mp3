@@ -1,6 +1,11 @@
 # ESP32-P4 specific settings
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 
+# Pre-rev.300 eval board. ESP-IDF 5.5 treats revisions below and from v3.0 as mutually
+# exclusive and defaults to v3.0+, where the 360 MHz option below does not exist and the
+# image would not boot on this chip.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+
 # CPU Frequency
 # P4 runs faster than the S3/ESP32; 360 MHz suits the pre-rev.300 eval board.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
@@ -8,3 +13,6 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
 # Hex (16-line) PSRAM at 200 MHz
 CONFIG_SPIRAM_MODE_HEX=y
 CONFIG_SPIRAM_SPEED_200M=y
+
+# 16 MB flash: use the partition table with the ~8 MB app partition
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb.csv"

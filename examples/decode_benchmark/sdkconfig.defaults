@@ -1,6 +1,7 @@
 # MP3 Decode Benchmark - ESP-IDF Configuration
 
-# Custom partition table (4MB app partition for large embedded audio)
+# Custom partition table (~4MB app partition for large embedded audio). The ESP32-S3 and
+# ESP32-P4 defaults switch to partitions_16mb.csv for their 16MB flash.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb.csv"
 

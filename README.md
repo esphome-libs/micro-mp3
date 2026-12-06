@@ -225,7 +225,7 @@ Decoding 48 kHz stereo MP3, single stream (128 kbps clip):
 | ESP32-S3 | 240 MHz | 2.3s | 0.076 | 13.1x real-time |
 | ESP32-P4 | 360 MHz | 1.5s | 0.049 | 20.5x real-time |
 
-Decoder state stays in PSRAM by default on every target (the measured footprint lands entirely in PSRAM). Even on the original ESP32, where PSRAM is much slower than internal SRAM, a single MP3 stream clears real-time. The ESP32-P4 decodes about 1.6x faster per stream than the ESP32-S3. Decode cost scales with bitrate: the 320 kbps clip runs roughly 55% slower per frame than the 64 kbps clip.
+The ESP32 row was measured with flash and PSRAM at 40 MHz; the benchmark now runs both at 80 MHz (see [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md)), so it should be faster. Decoder state stays in PSRAM by default on every target (the measured footprint lands entirely in PSRAM). Even on the original ESP32, where PSRAM is much slower than internal SRAM, a single MP3 stream clears real-time. The ESP32-P4 decodes about 1.6x faster per stream than the ESP32-S3. Decode cost scales with bitrate: the 320 kbps clip runs roughly 55% slower per frame than the 64 kbps clip.
 
 The dual-core ESP32-S3 also scales across concurrent streams, each decoder instance on its own task and core (128 kbps clip):
 
