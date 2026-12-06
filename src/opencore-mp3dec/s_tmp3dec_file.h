@@ -95,6 +95,15 @@ extern "C"
         uint8           mainDataBuffer[BUFSIZE];
         tmp3Bits        inputStream;
         huffcodetab     ht[HUFF_TBL];
+        /*
+         * microMP3 CHANGE: resumable polyphase synthesis. pvmp3_framedecoder()
+         * decodes a frame up to the synthesis filterbank and leaves its PCM
+         * pending; pvmp3_synthesize() writes it out in time steps (32 samples
+         * per channel), stopping wherever the caller's buffer is full.
+         */
+        int32           synthGranulesLeft; /* granules still to synthesize, 0 = nothing pending */
+        int32           synthStep;         /* next time step of the current granule */
+        int32           synthEqualizer;    /* e_equalization the frame was decoded with */
     } tmp3dec_file;
 
 

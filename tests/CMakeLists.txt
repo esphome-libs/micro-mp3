@@ -20,8 +20,10 @@ if(ENABLE_SANITIZERS)
     # on every target we support but is technically UB. Disable only the
     # shift-base check so UBSan still catches the bugs that matter (OOB indexing,
     # shift-by-width, etc.) without drowning in known, intentional noise.
+    # -fno-sanitize-recover makes any other UBSan report abort the process
+    # instead of printing and exiting 0, so a test cannot pass over UB.
     set(SANITIZER_FLAGS
-        "-fsanitize=address,undefined -fno-sanitize=shift-base -fno-omit-frame-pointer -g")
+        "-fsanitize=address,undefined -fno-sanitize=shift-base -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${SANITIZER_FLAGS}")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${SANITIZER_FLAGS}")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${SANITIZER_FLAGS}")
@@ -81,6 +83,8 @@ set(DECODER_TESTS
     gapless_trim
     crc_validation
     equalizer_presets
+    partial_output
+    progress_contract
 )
 
 foreach(test_name IN LISTS DECODER_TESTS)

@@ -162,6 +162,31 @@ jobs:
       - name: Build and run conformance gate
         run: ./tests/conformance/run_conformance.sh
 
+  conformance-partial:
+    name: ISO conformance, partial output
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve pinned vector commit
+        run: |
+          ref="$(grep -oE 'MINIMP3_REF:-[0-9a-f]{40}' tests/conformance/run_conformance.sh | head -1)"
+          ref="${ref#MINIMP3_REF:-}"
+          echo "MINIMP3_REF=${ref}" >> "$GITHUB_ENV"
+
+      - name: Cache conformance vectors
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tests/conformance/vectors
+          key: conformance-vectors-${{ env.MINIMP3_REF }}
+
+      # Decodes every Layer III vector with output buffers smaller than an MP3
+      # frame (32, 33, 100 and frame-minus-32 frames, plus 37-byte input chunks),
+      # sanitized, and requires PCM byte-identical to the whole-frame decode.
+      - name: Build and run partial-output check
+        run: ./tests/conformance/run_conformance.sh --partial
+
   fuzz:
     name: Fuzz build
     runs-on: ubuntu-latest
@@ -233,6 +258,7 @@ jobs:
       - build
       - test
       - conformance
+      - conformance-partial
       - fuzz
       - platformio
     runs-on: ubuntu-latest

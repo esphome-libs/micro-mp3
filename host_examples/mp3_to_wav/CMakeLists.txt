@@ -14,7 +14,12 @@ option(ENABLE_WERROR "Treat warnings as errors" OFF)
 # Configure sanitizers if enabled
 if(ENABLE_SANITIZERS)
     message(STATUS "Building with AddressSanitizer and UndefinedBehaviorSanitizer")
-    set(SANITIZER_FLAGS "-fsanitize=address,undefined -fno-omit-frame-pointer -g")
+    # The OpenCore fixed-point DSP intentionally left-shifts negative values in
+    # ~100 places (documented in src/opencore-mp3dec/CHANGES.md), so disable only
+    # UBSan's shift-base check. -fno-sanitize-recover makes any other UBSan
+    # report abort the process instead of printing and exiting 0.
+    set(SANITIZER_FLAGS
+        "-fsanitize=address,undefined -fno-sanitize=shift-base -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${SANITIZER_FLAGS}")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${SANITIZER_FLAGS}")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${SANITIZER_FLAGS}")

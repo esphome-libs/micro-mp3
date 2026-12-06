@@ -13,8 +13,10 @@ if(ENABLE_SANITIZERS)
     # ~100 places (documented in src/opencore-mp3dec/CHANGES.md). This harness
     # runs the DSP, so disable only the shift-base check; UBSan still catches
     # the bugs that matter (OOB indexing, shift-by-width, etc.).
+    # -fno-sanitize-recover makes any other UBSan report abort the process
+    # instead of printing and exiting 0, so a test cannot pass over UB.
     set(SANITIZER_FLAGS
-        "-fsanitize=address,undefined -fno-sanitize=shift-base -fno-omit-frame-pointer -g")
+        "-fsanitize=address,undefined -fno-sanitize=shift-base -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${SANITIZER_FLAGS}")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${SANITIZER_FLAGS}")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${SANITIZER_FLAGS}")
@@ -29,12 +31,18 @@ target_link_libraries(conformance PRIVATE micro_mp3)
 add_executable(analyze analyze.cpp)
 target_link_libraries(analyze PRIVATE micro_mp3)
 
-target_compile_options(conformance PRIVATE
-    -Wall
-    -Wextra
-    -Wpedantic
-    -Wshadow
-    -Wconversion
-    -Wsign-conversion
-    $<$<BOOL:${ENABLE_WERROR}>:-Werror>
-)
+# Small-output-buffer check (run_conformance.sh --partial)
+add_executable(partial partial.cpp)
+target_link_libraries(partial PRIVATE micro_mp3)
+
+foreach(tool conformance partial)
+    target_compile_options(${tool} PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wshadow
+        -Wconversion
+        -Wsign-conversion
+        $<$<BOOL:${ENABLE_WERROR}>:-Werror>
+    )
+endforeach()

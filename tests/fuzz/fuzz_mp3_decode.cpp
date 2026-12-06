@@ -60,11 +60,16 @@ static constexpr size_t MAX_CONTROL_BYTES = 64;
 static constexpr int MAX_ITERATIONS = 8192;
 static constexpr size_t MAX_DECODED_BYTES = (1U << 20) * sizeof(int16_t);
 
+// One polyphase synthesis time step: the smallest output decode() accepts, in
+// frames (one int16 sample per channel each).
+static constexpr size_t kStepFrames = 32;
+
 // Per-pass options decoded from the cfg byte.
 struct PassConfig {
-    bool replay;         // re-run the whole payload across a reset()
-    bool big_output;     // size the output buffer at 2x the minimum (still valid)
-    bool stress_output;  // periodically probe the undersized-output guard
+    bool replay;           // re-run the whole payload across a reset()
+    bool big_output;       // size the output buffer at 2x the recommended size (still valid)
+    bool stress_output;    // periodically probe the undersized-output guard
+    size_t output_frames;  // 0 = recommended size; else a buffer smaller than an MP3 frame
 };
 
 // True if `rate` is one of the nine MP3 Layer III sample rates (MPEG 1/2/2.5).
@@ -89,10 +94,27 @@ static bool is_valid_mp3_rate(uint32_t rate) {
 
 // Tier 1 oracle: structural invariants that must hold on every decode(),
 // independent of the input. A violation aborts so sanitizers surface it.
+// pending_before is get_pending_samples() just before the call.
 static void check_oracle(const Mp3Decoder& dec, Mp3Result result, size_t consumed, size_t offered,
-                         size_t samples, size_t output_size, bool header_ready) {
+                         size_t samples, size_t output_size, bool header_ready,
+                         size_t pending_before) {
     // Never claim to consume more input than was offered.
     if (consumed > offered) {
+        std::abort();
+    }
+    // Partial output: pending samples go out first, consuming no input, and the
+    // pending count drops by what was output. NEED_MORE_DATA comes only with
+    // nothing pending. (TOO_SMALL leaves everything as it was.)
+    if (pending_before > 0 && result != micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL) {
+        if (result != micro_mp3::MP3_OK || consumed != 0 || samples == 0 ||
+            samples > pending_before || dec.get_pending_samples() != pending_before - samples) {
+            std::abort();
+        }
+    }
+    if (result == micro_mp3::MP3_NEED_MORE_DATA && dec.get_pending_samples() != 0) {
+        std::abort();
+    }
+    if (dec.get_pending_samples() > micro_mp3::MP3_MAX_SAMPLES_PER_FRAME) {
         std::abort();
     }
     // Channel count is always 0 (pre-probe) or 1/2 (mono/stereo).
@@ -148,12 +170,24 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
     size_t window_extra = 0;  // grows when a frame needs more contiguous input
     bool header_ready = false;
 
-    // Dedicated output buffer for the undersized-output guard probe, sized at
-    // exactly MIN-1 and kept as its own allocation. If decode() ever wrote PCM
-    // despite being told the buffer is too small, the write lands past this
-    // allocation and ASan traps a heap-buffer-overflow. Passing the full-size
-    // pcm buffer (which is >= MIN) would hide such a write.
-    std::vector<uint8_t> undersized(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES - 1);
+    // Dedicated output buffer for the undersized-output guard probe: one int16
+    // below the 32-frame minimum for the stream's channel count, kept as its
+    // own allocation (sized per call). If decode() ever wrote PCM despite being
+    // told the buffer is too small, the write lands past this allocation and
+    // ASan traps a heap-buffer-overflow. Passing the full-size pcm buffer would
+    // hide such a write.
+    std::vector<uint8_t> undersized;
+
+    // Output size passed to decode(): the whole pcm buffer, or with a partial-
+    // output config that many frames of the current channel count (stereo
+    // before the probe). pcm is allocated for stereo, so it always fits.
+    auto output_size = [&]() {
+        if (cfg.output_frames == 0) {
+            return pcm.size();
+        }
+        const size_t channels = dec.get_channels() > 0 ? dec.get_channels() : 2;
+        return cfg.output_frames * channels * sizeof(int16_t);
+    };
 
     while (off < payload.size() && iterations < MAX_ITERATIONS && total_decoded < MAX_DECODED_BYTES) {
         // One control byte drives two knobs from disjoint bit-fields: bits 7..3
@@ -173,22 +207,34 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
         // consume bytes and return NEED_MORE_DATA before the size check is
         // reached, which is why the assert only constrains the TOO_SMALL case.)
         // The write itself is policed by ASan via the `undersized` allocation.
-        if (cfg.stress_output && header_ready && (iterations & 0x03) == 0) {
+        if (cfg.stress_output && header_ready && (iterations & 0x03) == 0 &&
+            dec.get_channels() > 0) {
+            undersized.assign((kStepFrames * dec.get_channels() - 1) * sizeof(int16_t), 0);
+            const size_t pending = dec.get_pending_samples();
             size_t c2 = 123;
             size_t s2 = 123;
             Mp3Result r2 = dec.decode(payload.data() + off, avail, undersized.data(),
                                       undersized.size(), c2, s2);
-            if (r2 == micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL && (c2 != 0 || s2 != 0)) {
+            if (r2 == micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL &&
+                (c2 != 0 || s2 != 0 || dec.get_pending_samples() != pending)) {
+                std::abort();
+            }
+            // With output pending, the drain rejects the size before any input
+            // is read
+            if (pending > 0 && r2 != micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL) {
                 std::abort();
             }
         }
 
+        const size_t pending_before = dec.get_pending_samples();
+        const size_t out_size = output_size();
         size_t consumed = 0;
         size_t samples = 0;
         Mp3Result result =
-            dec.decode(payload.data() + off, avail, pcm.data(), pcm.size(), consumed, samples);
+            dec.decode(payload.data() + off, avail, pcm.data(), out_size, consumed, samples);
 
-        check_oracle(dec, result, consumed, avail, samples, pcm.size(), header_ready);
+        check_oracle(dec, result, consumed, avail, samples, out_size, header_ready,
+                     pending_before);
 
         if (result == micro_mp3::MP3_STREAM_INFO_READY) {
             header_ready = true;
@@ -199,6 +245,14 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
         if (result == micro_mp3::MP3_DECODE_ERROR) {
             off += consumed;  // recoverable: advance past the skipped frame
             window_extra = 0;
+            iterations++;
+            continue;
+        }
+        if (result == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+            // Recoverable: the accessors hold the new format and the re-call
+            // decodes the frame (output_size() follows the new channel count).
+            // The oracle has already checked that nothing was pending.
+            off += consumed;  // 0 on the direct path, or the bytes buffered
             iterations++;
             continue;
         }
@@ -225,20 +279,35 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
     }
 
     // Signal end-of-stream by offering empty input, the way a caller drains the
-    // decoder at EOF. This drives the input_len == 0 path: a clean frame
-    // boundary returns MP3_OK with no samples, while a frame still buffered
-    // internally is flushed as PCM. Bounded so a decoder that never settles
-    // cannot spin here.
-    for (int flush = 0; flush < 4; flush++) {
+    // decoder at EOF: a null input with length 0. This drives the
+    // input_len == 0 path: pending output of the last MP3 frame comes out
+    // first, then a clean frame boundary returns MP3_OK with no samples.
+    // Bounded (a frame is at most 36 time steps) so a decoder that never
+    // settles cannot spin here.
+    const int max_flush = static_cast<int>(micro_mp3::MP3_MAX_SAMPLES_PER_FRAME / kStepFrames) + 4;
+    for (int flush = 0; flush < max_flush; flush++) {
+        const size_t pending_before = dec.get_pending_samples();
+        const size_t out_size = output_size();
         size_t consumed = 0;
         size_t samples = 0;
-        Mp3Result result = dec.decode(payload.data() + off, 0, pcm.data(), pcm.size(), consumed, samples);
-        check_oracle(dec, result, consumed, 0, samples, pcm.size(), header_ready);
+        Mp3Result result = dec.decode(nullptr, 0, pcm.data(), out_size, consumed, samples);
+        check_oracle(dec, result, consumed, 0, samples, out_size, header_ready, pending_before);
+        if (result == micro_mp3::MP3_STREAM_INFO_READY ||
+            result == micro_mp3::MP3_STREAM_INFO_CHANGED ||
+            result == micro_mp3::MP3_DECODE_ERROR) {
+            // A frame held back by a format change is decoded by the next call;
+            // a skipped frame leaves the rest of the buffer to flush
+            continue;
+        }
         if (result != micro_mp3::MP3_OK && result != micro_mp3::MP3_NEED_MORE_DATA) {
-            break;  // fatal or stream-info; nothing more to flush
+            break;  // fatal; nothing more to flush
         }
         if (samples == 0) {
-            break;  // buffer drained
+            // Drained: the end of stream is never reported with output pending
+            if (dec.get_pending_samples() != 0) {
+                std::abort();
+            }
+            break;
         }
     }
 }
@@ -261,7 +330,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     pcfg.replay = (cfg & 0x01) != 0;
     pcfg.big_output = (cfg & 0x02) != 0;
     pcfg.stress_output = (cfg & 0x04) != 0;
-    // bits 3..7 are an unused mutable region for libFuzzer.
+    // bit 3: partial output. Bits 4..7 pick a buffer of 32..542 frames, from
+    // the 32-frame minimum to just under an MPEG-2/2.5 frame (576), so every
+    // MP3 frame of any version is output across several calls.
+    pcfg.output_frames =
+        (cfg & 0x08) != 0 ? kStepFrames + static_cast<size_t>(cfg >> 4) * 34 : 0;
 
     // Reserve up to 1/8 of the input (capped) for chunk control. Tiny inputs
     // fall back to a single neutral control byte so the decoder still sees the
@@ -282,9 +355,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
 
     Mp3Decoder dec;
-    const size_t out_bytes =
-        pcfg.big_output ? 2 * micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES
-                        : micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES;
+    size_t out_bytes = pcfg.big_output ? 2 * micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES
+                                       : micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES;
+    if (pcfg.output_frames > 0) {
+        // Exactly the stereo size, so ASan traps a write past what decode() was
+        // told (mono streams pass half of it)
+        out_bytes = pcfg.output_frames * micro_mp3::MP3_MAX_OUTPUT_CHANNELS * sizeof(int16_t);
+    }
     std::vector<uint8_t> pcm(out_bytes);
 
     run_decode_pass(dec, payload, ctrl, pcfg, pcm);
