@@ -32,12 +32,21 @@ cd "$ROOT_DIR"
 #
 # examples/ compiles against ESP-IDF headers cppcheck can't see; that only
 # shallows the analysis of those files, it doesn't produce false positives.
+#
+# -D__CPPCHECK__ lets decode_benchmark.cpp skip its embedded audio headers
+# (~12 MB of arrays, 90% of the run). cppcheck defines __CPPCHECK__ itself, but
+# still loads every #include in every branch unless the macro is given with
+# -D. A -D alone would also cut each file to that one configuration;
+# --max-configs=12 (the default without -D) keeps checking the same
+# ESP_PLATFORM, PSRAM and MICRO_MP3_LAYER12 configurations as before.
 cppcheck \
     --enable=warning,style,unusedFunction \
     --std=c++14 \
     --inline-suppr \
     --quiet \
     --error-exitcode=1 \
+    -D__CPPCHECK__ \
+    --max-configs=12 \
     --suppress=missingIncludeSystem \
     --suppress=missingInclude \
     --suppress='*:src/opencore-mp3dec/*' \
@@ -48,7 +57,6 @@ cppcheck \
     -i tests/fuzz/build \
     -i tests/conformance/build \
     -i host_examples/mp3_to_wav/build \
-    -i examples/decode_benchmark/.pio \
     -i examples/decode_benchmark/build \
     -I include \
     -I src/opencore-mp3dec \
