@@ -20,9 +20,10 @@ bare seed loses ~65 bytes off its end while the rest decodes as-is.
 - One cfg byte (the very last byte): bit 0 replays the whole payload across a
   `reset()`; bit 1 doubles the output buffer (still valid); bit 2 periodically
   probes the undersized-output guard. Bit 3 selects partial output: bits 4-7
-  then pick an output buffer of 32 to 542 frames, smaller than any Layer II or
-  III frame (and than a 384-sample Layer I frame, below 384 frames), so each
-  frame is output across several calls. A mid-stream
+  then pick one of 16 output buffer sizes from 1 to 575 frames (the 1-frame
+  minimum, sizes that split a 32-frame synthesis time step, and whole steps),
+  smaller than any Layer II or III frame (and than a 384-sample Layer I frame,
+  below 384 frames), so each frame is output across several calls. A mid-stream
   format change is followed, so draining before `MP3_STREAM_INFO_CHANGED` is
   exercised too.
 - A run of up to 64 chunk-control bytes (cycled). Each byte drives two knobs from
@@ -38,8 +39,8 @@ the decoder memory and internal buffer, and the next `decode()` re-allocates and
 re-probes. It adds little line coverage; its value is exercising the
 free/realloc/decode ordering under ASan, which a single pass never does.
 
-The undersize-output stress passes a buffer one sample below the 32-frame
-minimum for the stream's channel count. After the header is parsed this is a
+The undersize-output stress passes a buffer one byte below the 1-frame minimum
+for the stream's channel count. After the header is parsed this is a
 pure no-op (the decoder rejects the size before touching any state, pending
 output included), so it exercises the `MP3_OUTPUT_BUFFER_TOO_SMALL` contract
 without disturbing forward progress.
@@ -52,10 +53,12 @@ channel count is known; the written PCM fits the output buffer and is a whole
 number of sample-frames; and on `MP3_STREAM_INFO_READY` no audio is emitted, at
 most a few header bytes are consumed, and the reported sample rate is one of the
 nine valid MP3 rates. For partial output: a call made while samples are pending
-consumes nothing, returns `MP3_OK` and lowers `get_pending_samples()` by what it
-output; `MP3_NEED_MORE_DATA` and the end of stream come only with nothing
-pending. The end-of-input flush drains with a null input. A violation aborts, surfacing it like any sanitizer
-finding. A forward-progress guard widens the input window when a frame needs
+consumes nothing, returns `MP3_OK`, fills the buffer (or outputs all of them, if
+fewer) and lowers `get_pending_samples()` by what it output; any other call that
+outputs samples fills the buffer or leaves nothing pending;
+`MP3_NEED_MORE_DATA` and the end of stream come only with nothing pending. The
+end-of-input flush drains with a null input. A violation aborts, surfacing it
+like any sanitizer finding. A forward-progress guard widens the input window when a frame needs
 more contiguous bytes and bails rather than spinning.
 
 ## Requirements

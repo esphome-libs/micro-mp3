@@ -95,6 +95,9 @@ extern "C"
     /* microMP3: write up to maxSteps pending time steps; returns steps written */
     int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps);
 
+    /* microMP3: room for one time step, valid until the next frame is decoded */
+    int16 *pvmp3_stepBuffer(void *pMem);
+
     uint32 pvmp3_decoderMemRequirements(void);
 
     void pvmp3_InitDecoder(tPVMP3DecoderExternal *pExt,

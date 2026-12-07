@@ -202,8 +202,8 @@ extern "C"
          *
          * microMP3 CHANGE: pvmp3_framedecoder() writes no PCM; the frame's
          * output stays pending for pvmp3_synthesize(). In: the room must hold
-         * one time step (32 samples per channel), else OUTPUT_BUFFER_TOO_SMALL.
-         * Out: the size of the frame's pending output.
+         * one sample per channel, else OUTPUT_BUFFER_TOO_SMALL. Out: the size
+         * of the frame's pending output.
          */
         int32     outputFrameSize;
 

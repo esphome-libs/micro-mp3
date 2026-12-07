@@ -11,8 +11,9 @@ diff against the upstream tree linked above.
 
 Upstream's `pvmp3_framedecoder()` wrote a whole MP3 frame of PCM in one call,
 so the output buffer had to hold the frame (4608 bytes for MPEG-1 stereo). The
-fork lets the caller take a frame in pieces as small as one polyphase synthesis
-time step (32 samples per channel), without decoding anything twice:
+fork lets the caller take a frame in pieces of any size, down to one sample per
+channel, without decoding anything twice. Synthesis runs in polyphase time
+steps (32 samples per channel each):
 
 1. `pvmp3_poly_phase_synthesis()` is split into
    `pvmp3_poly_phase_synthesis_start()` (the equalizer, which copies the granule
@@ -44,11 +45,17 @@ time step (32 samples per channel), without decoding anything twice:
    `maxSteps` pending time steps, for every channel, and returns how many it
    wrote. At the end of granule 0 it keeps the history and runs granule 1's
    equalizer.
-4. The output size check in `pvmp3_framedecoder()` requires room for one time
-   step (`32 * num_channels` samples) instead of the whole frame;
-   `outputFrameSize` still returns the frame's PCM size, now pending.
-   `pOutputBuffer` is removed from `tPVMP3DecoderExternal`, since
-   `pvmp3_synthesize()` takes the output pointer.
+4. The output size check in `pvmp3_framedecoder()` requires room for one
+   sample per channel instead of the whole frame; `outputFrameSize` still
+   returns the frame's PCM size, now pending. `pOutputBuffer` is removed from
+   `tPVMP3DecoderExternal`, since `pvmp3_synthesize()` takes the output
+   pointer.
+5. A caller with room for less than a whole time step synthesizes the step
+   into `pvmp3_stepBuffer()` and copies it out in pieces. That buffer
+   (`stepBuffer`, one step for both channels, 128 bytes) shares a union with
+   `Scratch_mem` in `tmp3dec_file`, so it costs no memory: `Scratch_mem` holds
+   data only inside one `pvmp3_framedecoder()` call, and a frame's output is
+   always written out before the next frame is decoded.
 
 One difference from upstream is on the last error path in
 `pvmp3_framedecoder()` (`inputBufferUsedLength > inputBufferCurrentLength`,

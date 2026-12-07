@@ -87,7 +87,18 @@ extern "C"
         int32           num_channels;
         int32           predicted_frame_size;
         int32           frame_start;
-        int32           Scratch_mem[198]; /* worst case = 3 * widest short band (192-126, MPEG1 48 kHz) */
+        /*
+         * microMP3 CHANGE: Scratch_mem only holds data inside one
+         * pvmp3_framedecoder() call, and a frame's output is always written
+         * out before the next frame is decoded. In between, the same memory
+         * holds one synthesized time step (see pvmp3_stepBuffer()), so the
+         * caller can take a step in pieces smaller than 32 samples.
+         */
+        union
+        {
+            int32       Scratch_mem[198]; /* worst case = 3 * widest short band (192-126, MPEG1 48 kHz) */
+            int16       stepBuffer[SUBBANDS_NUMBER * CHAN]; /* one time step, all channels interleaved */
+        };
         tmp3dec_chan    perChan[CHAN];
         mp3ScaleFactors scaleFactors[CHAN];
         mp3SideInfo     sideInfo;
