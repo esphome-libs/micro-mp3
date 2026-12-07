@@ -34,13 +34,6 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "micro_mp3/mp3_decoder.h"
-// script/cppcheck.sh passes -D__CPPCHECK__ so cppcheck skips the ~12 MB of embedded audio arrays,
-// which took over 90 s of every run to tokenize; the analysis needs only their names.
-#ifndef __CPPCHECK__
-#include "test_audio_mp3_128k.h"
-#include "test_audio_mp3_320k.h"
-#include "test_audio_mp3_64k.h"
-#endif
 
 #include <cinttypes>
 #include <cmath>
@@ -49,6 +42,20 @@
 #include <cstring>
 
 static const char* const TAG = "DECODE_BENCH";
+
+// The MP3 clips, linked into flash by EMBED_FILES in main/CMakeLists.txt
+extern const uint8_t clip_64k_start[] asm("_binary_clip_64k_mp3_start");
+extern const uint8_t clip_64k_end[] asm("_binary_clip_64k_mp3_end");
+extern const uint8_t clip_128k_start[] asm("_binary_clip_128k_mp3_start");
+extern const uint8_t clip_128k_end[] asm("_binary_clip_128k_mp3_end");
+extern const uint8_t clip_320k_start[] asm("_binary_clip_320k_mp3_start");
+extern const uint8_t clip_320k_end[] asm("_binary_clip_320k_mp3_end");
+
+// The clip's size from its start and end symbols. They are separate objects to the compiler, so
+// subtracting the pointers would be undefined; the addresses' difference is not.
+static size_t clip_size(const uint8_t* start, const uint8_t* end) {
+    return reinterpret_cast<uintptr_t>(end) - reinterpret_cast<uintptr_t>(start);
+}
 
 // Define DECODE_BENCH_MAX_CONCURRENT_TASKS at build time to change the task cap.
 #ifndef DECODE_BENCH_MAX_CONCURRENT_TASKS
@@ -69,9 +76,9 @@ struct AudioClip {
 };
 
 static const AudioClip AUDIO_CLIPS[] = {
-    {"MP3 64kbps (48kHz stereo)", test_audio_mp3_64k, test_audio_mp3_64k_len},
-    {"MP3 128kbps (48kHz stereo)", test_audio_mp3_128k, test_audio_mp3_128k_len},
-    {"MP3 320kbps (48kHz stereo)", test_audio_mp3_320k, test_audio_mp3_320k_len},
+    {"MP3 64kbps (48kHz stereo)", clip_64k_start, clip_size(clip_64k_start, clip_64k_end)},
+    {"MP3 128kbps (48kHz stereo)", clip_128k_start, clip_size(clip_128k_start, clip_128k_end)},
+    {"MP3 320kbps (48kHz stereo)", clip_320k_start, clip_size(clip_320k_start, clip_320k_end)},
 };
 static const int NUM_CLIPS = sizeof(AUDIO_CLIPS) / sizeof(AUDIO_CLIPS[0]);
 
@@ -339,9 +346,9 @@ static void decode_task(void* params) {
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "=== ESP32 MP3 Decode Benchmark ===");
     ESP_LOGI(TAG, "Audio: 30s Beethoven Symphony No. 3 (from 1:00), 48kHz stereo");
-    ESP_LOGI(TAG, "  MP3 64kbps:  %u bytes", test_audio_mp3_64k_len);
-    ESP_LOGI(TAG, "  MP3 128kbps: %u bytes", test_audio_mp3_128k_len);
-    ESP_LOGI(TAG, "  MP3 320kbps: %u bytes", test_audio_mp3_320k_len);
+    ESP_LOGI(TAG, "  MP3 64kbps:  %zu bytes", AUDIO_CLIPS[0].len);
+    ESP_LOGI(TAG, "  MP3 128kbps: %zu bytes", AUDIO_CLIPS[1].len);
+    ESP_LOGI(TAG, "  MP3 320kbps: %zu bytes", AUDIO_CLIPS[2].len);
     ESP_LOGI(TAG, "Free heap: %zu bytes", esp_get_free_heap_size());
     ESP_LOGI(TAG, "Free PSRAM: %zu bytes", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     ESP_LOGI(TAG, "Free Internal: %zu bytes", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));

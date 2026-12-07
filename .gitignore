@@ -64,6 +64,8 @@ test_output/
 # ...but the checked-in unit-test fixtures are tracked (see
 # tests/generate_test_data.sh for how they are produced).
 !tests/data/*.mp3
+# The benchmark clips, embedded in the ESP32 app
+!examples/decode_benchmark/main/clip_*.mp3
 
 # Debug symbols
 *.dSYM/

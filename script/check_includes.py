@@ -70,8 +70,8 @@ EXCLUDE_SEGMENTS = {"build", ".pio", "managed_components", "cmake-build"}
 # opencore-mp3dec is a third-party fork, not linted here (matches the
 # cppcheck.sh / clang-tidy.sh exclusions).
 EXCLUDE_DIRS = ["src/opencore-mp3dec"]
-# Skip files matching any of these basename regexes (generated data headers).
-EXCLUDE_BASENAMES = [r"^test_audio_.*\.h$"]
+# Skip files matching any of these basename regexes.
+EXCLUDE_BASENAMES = []
 
 # Headers the engine must not report (suffix regexes for --ignore-headers).
 IGNORE_HEADERS = ["sdkconfig.h", "stdlib.h", "_abort.h", "_endian.h"]
