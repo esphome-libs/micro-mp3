@@ -53,7 +53,7 @@ namespace micro_mp3 {
 ///       generic `result < 0` bail: MP3_DECODE_ERROR (skip the bad frame and
 ///       continue), MP3_STREAM_INFO_CHANGED (reconfigure from the accessors and
 ///       continue), and MP3_OUTPUT_BUFFER_TOO_SMALL (enlarge the output buffer
-///       to at least 32 frames and continue).
+///       to at least one frame and continue).
 enum Mp3Result : int8_t {
     // Success / informational (>= 0)
     MP3_OK = 0,                 // Success (check samples_decoded output parameter)
@@ -64,7 +64,7 @@ enum Mp3Result : int8_t {
     // Errors (< 0)
     MP3_INPUT_INVALID = -1,            // Null output, or null input with input_len > 0
     MP3_ALLOCATION_FAILED = -2,        // Memory allocation failed
-    MP3_OUTPUT_BUFFER_TOO_SMALL = -3,  // Output buffer holds fewer than 32 frames
+    MP3_OUTPUT_BUFFER_TOO_SMALL = -3,  // Output buffer holds less than one frame
     MP3_DECODE_ERROR = -4,             // MP3 decode failed (corrupted/invalid frame); recoverable
     MP3_STREAM_INFO_CHANGED = -5       // Stream format (sample rate, channels, MPEG version,
                                        // or layer) changed mid-stream
@@ -108,7 +108,7 @@ static constexpr size_t MP3_MAX_OUTPUT_CHANNELS = 2;
 /// Recommended output buffer size in bytes for decode(): it takes a whole MP3
 /// frame of any stream (MPEG1 stereo: 1152 * 2 * 2) in one call, so nothing is
 /// ever left pending. Despite the name, it is not the minimum: decode() accepts
-/// any buffer that holds 32 frames (32 * channels * 2 bytes; 128 for stereo) and
+/// any buffer that holds one frame (channels * 2 bytes; 4 for stereo) and
 /// outputs a larger MP3 frame across several calls.
 static constexpr size_t MP3_MIN_OUTPUT_BUFFER_BYTES =
     MP3_MAX_SAMPLES_PER_FRAME * MP3_MAX_OUTPUT_CHANNELS * sizeof(int16_t);  // 4608
@@ -172,8 +172,8 @@ struct Mp3FrameInfo {
  *    - MP3_NEED_MORE_DATA (1): partial frame buffered, feed more data.
  *    - MP3_OK (0): success; check samples_decoded.
  *    - MP3_OUTPUT_BUFFER_TOO_SMALL (-3): recoverable; the output buffer holds
- *      fewer than 32 frames. Enlarge it and call decode() again (the frame is
- *      retained). Cannot occur when output_size >= 128 bytes.
+ *      less than one frame. Enlarge it and call decode() again (the frame is
+ *      retained). Cannot occur when output_size >= 4 bytes.
  *    - MP3_DECODE_ERROR (-4): recoverable (bad frame skipped, advance and retry).
  *    - MP3_STREAM_INFO_CHANGED (-5): recoverable; the sample rate, channel count,
  *      MPEG version, or layer changed mid-stream (no audio decoded). Re-read
@@ -257,15 +257,19 @@ public:
     /// ID3v2/APE metadata tags, and resynchronizes on the next frame header
     /// after corrupt input.
     ///
-    /// The output buffer must hold at least 32 frames (32 * channels * 2 bytes:
-    /// 128 for stereo, 64 for mono); a smaller one returns
-    /// MP3_OUTPUT_BUFFER_TOO_SMALL. MP3_MIN_OUTPUT_BUFFER_BYTES (4608) is
-    /// recommended: it always takes a whole MP3 frame per call. A smaller buffer
-    /// receives as many whole 32-frame pieces as fit, and the following calls
-    /// output the rest of that MP3 frame before any more input is read: each
-    /// returns MP3_OK with bytes_consumed == 0 until get_pending_samples() is 0.
-    /// The frame is decoded only once; those calls only run the rest of its
-    /// synthesis filterbank.
+    /// The output buffer must hold at least one frame (channels * 2 bytes: 4 for
+    /// stereo, 2 for mono); a smaller one returns MP3_OUTPUT_BUFFER_TOO_SMALL.
+    /// MP3_MIN_OUTPUT_BUFFER_BYTES (4608) is recommended: it always takes a
+    /// whole MP3 frame per call. A smaller buffer is filled completely (unless
+    /// the MP3 frame runs out first), and the following calls output the rest
+    /// of that MP3 frame before any more input is read: each returns MP3_OK
+    /// with bytes_consumed == 0 until get_pending_samples() is 0. The frame is
+    /// decoded only once; those calls only run the rest of its synthesis
+    /// filterbank. A call never continues into the next MP3 frame, so a call
+    /// that finishes a frame may leave part of the buffer unused. Buffers of a
+    /// multiple of 32 frames are the most efficient: the filterbank produces
+    /// 32 frames at a time, and a piece of output that ends partway through
+    /// those 32 is copied out through a small internal buffer.
     ///
     /// After the last input, keep calling with no new input (input_len 0, input
     /// may be nullptr) until a call consumes and outputs nothing: it then returns
@@ -287,7 +291,7 @@ public:
     ///               The buffer should be aligned for int16_t access. Outputs
     ///               16-bit signed PCM samples (int16_t), interleaved for stereo.
     /// @param output_size Number of bytes available in output buffer: at least
-    ///                    32 frames (32 * channels * 2 bytes).
+    ///                    one frame (channels * 2 bytes).
     ///                    MP3_MIN_OUTPUT_BUFFER_BYTES (4608 bytes) is recommended:
     ///                    it covers the worst case (MPEG1 stereo: 1152 * 2 * 2), so
     ///                    every MP3 frame is output in one call.
@@ -325,8 +329,8 @@ public:
     ///         - 0 (MP3_OK): Success (check samples_decoded: a whole frame, or with
     ///           a buffer smaller than the frame, the part that fit)
     ///         - 1 (MP3_NEED_MORE_DATA): Incomplete frame buffered, feed more data
-    ///         - -3 (MP3_OUTPUT_BUFFER_TOO_SMALL): Output buffer smaller than 32
-    ///           frames; enlarge it and call again (recoverable)
+    ///         - -3 (MP3_OUTPUT_BUFFER_TOO_SMALL): Output buffer smaller than one
+    ///           frame; enlarge it and call again (recoverable)
     ///         - -4 (MP3_DECODE_ERROR): Corrupt frame skipped (recoverable)
     ///         - -5 (MP3_STREAM_INFO_CHANGED): Format changed mid-stream;
     ///           reconfigure from the accessors and call again (recoverable)
@@ -385,8 +389,8 @@ public:
     /// Always returns MP3_MIN_OUTPUT_BUFFER_BYTES (4608 bytes), which covers the
     /// worst case (MPEG1 stereo) and takes a whole MP3 frame of any stream per
     /// call. Despite the name, it is not the minimum: decode() accepts any
-    /// buffer that holds 32 frames (32 * channels * 2 bytes) and outputs larger
-    /// MP3 frames across several calls (see decode()).
+    /// buffer that holds one frame (channels * 2 bytes) and outputs larger MP3
+    /// frames across several calls (see decode()).
     ///
     /// @return Recommended output buffer size in bytes (always MP3_MIN_OUTPUT_BUFFER_BYTES)
     size_t get_min_output_buffer_bytes() const {
@@ -645,8 +649,8 @@ private:
     /// @brief Set up the OpenCore ext struct with common fields for decoding
     ///
     /// @param output_size Caller's output buffer capacity in bytes. Passed
-    ///        through to OpenCore, which rejects a frame whose time step
-    ///        (32 frames) the buffer cannot hold before consuming it.
+    ///        through to OpenCore, which rejects a frame when the buffer cannot
+    ///        hold one sample per channel, before consuming it.
     void setup_decode_ext(::tPVMP3DecoderExternal& ext, size_t output_size);
 
     /// @brief Decode directly from user buffer (no leftover data in internal buffer)
@@ -663,14 +667,31 @@ private:
 
     /// @brief Write pending PCM to the output, applying the gapless trims
     ///
-    /// Synthesizes as many whole time steps of the pending MP3 frame as fit
-    /// after the kept frames, drops the frames inside the gapless start and end
-    /// trims, and leaves the rest pending.
+    /// Writes the rest of a split time step first, then synthesizes as many
+    /// whole time steps of the pending MP3 frame as fit. When less than a step
+    /// of room is left, synthesizes the next step into OpenCore's step buffer
+    /// and copies out the part that fits. Drops the frames inside the gapless
+    /// start and end trims and leaves the rest pending.
     ///
     /// @param output   Caller's output buffer
-    /// @param capacity Output buffer size in frames (at least 32)
+    /// @param capacity Output buffer size in frames (at least 1)
     /// @return Frames (samples per channel) written to the start of output
     size_t emit_pending(int16_t* output, size_t capacity);
+
+    /// @brief Apply the gapless trims to freshly synthesized frames
+    /// @param pcm    The synthesized frames; the kept ones are moved to the start
+    /// @param frames Frames synthesized (whole time steps)
+    /// @return Frames kept
+    size_t keep_frames(int16_t* pcm, size_t frames);
+
+    /// @brief Copy up to `room` frames of a split time step to the output
+    /// @return Frames copied
+    size_t take_staged(int16_t* output, size_t room);
+
+    /// @brief Frames of a split time step still waiting in the step buffer
+    size_t staged_frames() const {
+        return this->staged_end_ - this->staged_begin_;
+    }
 
     /// @brief Synthesize the next `steps` pending time steps into output
     /// @param output Destination for steps * 32 frames
@@ -705,6 +726,8 @@ private:
     bool initialized_{false};              // True after decoder memory is allocated and set up
     uint8_t output_channels_{0};  // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
     uint8_t pending_steps_{0};    // 32-frame synthesis time steps not yet output
+    uint8_t staged_begin_{0};     // Next frame of a split step in the step buffer
+    uint8_t staged_end_{0};       // End of the kept frames in the step buffer
     PendingTag pending_tag_{PendingTag::NONE};  // What the buffered fragment was classified as
     bool probe_done_{false};          // True after first frame header parsed (probe complete)
     bool vbr_header_checked_{false};  // Set once the first frame was checked for a Xing/Info header
