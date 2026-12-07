@@ -44,6 +44,12 @@ function(mp3_configure_host TARGET SOURCE_DIR)
         "${SOURCE_DIR}/include"
     )
 
+    # Optional Layer I and II decoding. PUBLIC: the API header sizes
+    # MP3_INPUT_BUFFER_SIZE by it, so consumers must see it too.
+    if(MICRO_MP3_LAYER12)
+        target_compile_definitions(${TARGET} PUBLIC MICRO_MP3_LAYER12)
+    endif()
+
     # Optimization flags. Drop to -O1 under sanitizers so ASan/UBSan reports
     # map cleanly back to source lines; -O2 inlining/reordering otherwise
     # muddies the diagnostics. Otherwise use -O2. The per-file -Os tuning the

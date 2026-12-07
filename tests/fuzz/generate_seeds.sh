@@ -4,7 +4,9 @@
 # Outputs:
 #   seeds_mp3/   MP3 files spanning MPEG1/2/2.5, mono/stereo/joint-stereo,
 #                CBR/VBR, Xing/Info/none, with/without ID3v2, a range of
-#                bitrates and sample rates, and several content shapes.
+#                bitrates and sample rates, and several content shapes, plus
+#                Layer II streams and (if the conformance vectors are fetched)
+#                Layer I streams.
 #
 # Requires: ffmpeg with libmp3lame on PATH.
 
@@ -102,6 +104,26 @@ done
 gen_mp3 short_100ms.mp3 44100 2 0.1  tone -b:a 128k "${NO_ID3[@]}"
 gen_mp3 short_50ms.mp3  44100 2 0.05 tone -b:a 128k "${NO_ID3[@]}"
 gen_mp3 short_mpeg25.mp3 8000 1 0.1  tone -b:a 32k  "${NO_ID3[@]}"
+
+# -- Layer II (ffmpeg's mp2 encoder; stored with .mp3 names so the tail pass
+#    below picks them up) --------------------------------------------------------
+gen_mp2() {
+    local out=$1 rate=$2 chans=$3 dur=$4 br=$5
+    ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$(filter_for tone "$rate" "$dur")" \
+        -ac "$chans" -ar "$rate" -t "$dur" -c:a mp2 -b:a "$br" -f mp2 "seeds_mp3/$out"
+}
+gen_mp2 l2_44100_stereo.mp3 44100 2 1 192k
+gen_mp2 l2_48000_mono.mp3   48000 1 1 64k
+gen_mp2 l2_32000_stereo.mp3 32000 2 1 384k
+gen_mp2 l2_24000_lsf.mp3    24000 2 1 64k
+gen_mp2 l2_16000_lsf.mp3    16000 1 1 32k
+
+# -- Layer I: no common encoder writes it. Seed from the ISO conformance
+#    vectors when tests/conformance has fetched them --------------------------
+for v in ../conformance/vectors/l1-fl*.bit ../conformance/vectors/ILL2_layer1.bit; do
+    [[ -f "$v" ]] || continue
+    cp "$v" "seeds_mp3/layer1_$(basename "${v%.bit}").mp3"
+done
 
 # ---------------------------------------------------------------------------
 # Fuzzer config tails.

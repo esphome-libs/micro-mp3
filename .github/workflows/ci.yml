@@ -115,15 +115,21 @@ jobs:
       - name: Build
         run: cmake --build build
 
+  # Both builds of the optional Layer I and II decoding: on (its tests) and
+  # off (the default; Layer I and II streams must be rejected)
   test:
-    name: Test
+    name: Test (Layer I/II ${{ matrix.layer12 }})
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        layer12: [ON, OFF]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Configure CMake
-        run: cmake -B tests/build -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON tests
+        run: cmake -B tests/build -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON -DMICRO_MP3_LAYER12=${{ matrix.layer12 }} tests
 
       - name: Build tests
         run: cmake --build tests/build
@@ -157,7 +163,7 @@ jobs:
           path: tests/conformance/vectors
           key: conformance-vectors-${{ env.MINIMP3_REF }}
 
-      # Builds the harness and decodes every gated Layer III vector against its
+      # Builds the harness and decodes every gated Layer I/II/III vector against its
       # ISO reference (full-accuracy PSNR + peak-difference gate).
       - name: Build and run conformance gate
         run: ./tests/conformance/run_conformance.sh
@@ -181,7 +187,7 @@ jobs:
           path: tests/conformance/vectors
           key: conformance-vectors-${{ env.MINIMP3_REF }}
 
-      # Decodes every Layer III vector with output buffers smaller than an MP3
+      # Decodes every Layer I/II/III vector with output buffers smaller than an MP3
       # frame (32, 33, 100 and frame-minus-32 frames, plus 37-byte input chunks),
       # sanitized, and requires PCM byte-identical to the whole-frame decode.
       - name: Build and run partial-output check
@@ -230,6 +236,8 @@ jobs:
         include:
           - example: decode_benchmark
             builds: esp32 esp32s3 esp32p4
+            # Also built with the optional Layer I and II decoding on
+            layer12_builds: esp32s3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -238,6 +246,7 @@ jobs:
         env:
           EXAMPLE: ${{ matrix.example }}
           BUILDS: ${{ matrix.builds }}
+          LAYER12_BUILDS: ${{ matrix.layer12_builds }}
         run: |
           # The container runs as root over a checkout owned by the runner user; without this,
           # ESP-IDF's git describe for the project version fails as a dubious-ownership error.
@@ -247,6 +256,15 @@ jobs:
           for b in $BUILDS; do
             echo "Building $b"
             idf.py -B "build/$b" -DSDKCONFIG="build/$b/sdkconfig" set-target "$b" build
+          done
+          # ESP-IDF also adds each defaults file's .<target> variant
+          mkdir -p build
+          echo "CONFIG_MICRO_MP3_LAYER12=y" > build/layer12.defaults
+          for b in $LAYER12_BUILDS; do
+            echo "Building $b with Layer I and II"
+            idf.py -B "build/$b-layer12" -DSDKCONFIG="build/$b-layer12/sdkconfig" \
+              -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;build/layer12.defaults" set-target "$b" build
+            grep -q '^CONFIG_MICRO_MP3_LAYER12=y' "build/$b-layer12/sdkconfig"
           done
 
   # Single aggregating status for branch protection: require only "CI success" instead of every job.

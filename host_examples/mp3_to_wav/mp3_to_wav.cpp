@@ -32,7 +32,8 @@
 // Smallest --output-frames: one polyphase synthesis time step, the smallest
 // output buffer decode() accepts
 constexpr size_t MIN_OUTPUT_FRAMES = 32;
-// Largest --output-frames: a whole MPEG-1 frame, so a bigger buffer never helps
+// Largest --output-frames: a whole 1152-sample frame (Layer II, MPEG-1 Layer
+// III), the largest of any stream, so a bigger buffer never helps
 constexpr size_t MAX_OUTPUT_FRAMES = micro_mp3::MP3_MAX_SAMPLES_PER_FRAME;
 // Default and largest --chunk-size (input bytes read per chunk)
 constexpr size_t DEFAULT_CHUNK_SIZE = 4096;
@@ -179,15 +180,27 @@ static bool try_initialize_wav_writer(std::unique_ptr<WavWriter>& wav_writer,
     return true;
 }
 
-/// Handle a mid-stream format change (MP3_STREAM_INFO_CHANGED). A WAV file
-/// can't change format. With no audio written yet (the first header found was
-/// not the real stream's, say), it restarts the WAV file in the new format and
-/// returns true. Otherwise it stops the conversion: everything before the change
-/// is already written, since the decoder returns MP3_STREAM_INFO_CHANGED only
-/// with nothing pending. Returns false if the output file could not be reopened.
+/// Handle a mid-stream format change (MP3_STREAM_INFO_CHANGED). A change that
+/// keeps the sample rate and channel count (only the MPEG layer changed, say a
+/// Layer III stream followed by a Layer II one) leaves the WAV format as it is,
+/// so the conversion carries on. A WAV file can't change format otherwise. With
+/// no audio written yet (the first header found was not the real stream's,
+/// say), it restarts the WAV file in the new format and returns true. Otherwise
+/// it stops the conversion: everything before the change is already written,
+/// since the decoder returns MP3_STREAM_INFO_CHANGED only with nothing pending.
+/// Returns false if the output file could not be reopened.
 static bool handle_format_change(std::unique_ptr<WavWriter>& wav_writer,
                                  const micro_mp3::Mp3Decoder& decoder, const char* output_file,
                                  DecodeStats& stats) {
+    if (wav_writer && wav_writer->get_sample_rate() == decoder.get_sample_rate() &&
+        wav_writer->get_num_channels() == decoder.get_channels()) {
+        std::cerr << "Note: stream changed to MPEG layer " << static_cast<int>(decoder.get_layer())
+                  << " at or before input byte " << stats.total_bytes_consumed
+                  << "; the sample rate and channel count are unchanged, so conversion "
+                     "continues.\n";
+        return true;
+    }
+
     // The decoder may already hold the new-format frame, so the change starts
     // at or before the consumed byte count
     std::cerr << "Warning: stream format changed at or before input byte "

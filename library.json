@@ -1,7 +1,7 @@
 {
     "name": "microMP3",
     "version": "0.5.0",
-    "description": "Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from OpenCore with frame synchronization, PSRAM-aware allocation, and lazy initialization. Supports MPEG 1, 2, and 2.5 Layer III.",
+    "description": "Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from OpenCore with frame synchronization, PSRAM-aware allocation, and lazy initialization. Supports MPEG 1, 2, and 2.5 Layer III, and optionally MPEG 1 and 2 Layers I and II.",
     "authors": [
         {
             "name": "Kevin Ahrendt",

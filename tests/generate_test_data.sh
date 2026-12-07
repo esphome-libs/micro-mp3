@@ -5,11 +5,13 @@
 # encoder installed; rerun this script only when the fixture set needs to
 # change. Each stereo fixture carries a distinct tone per channel so a
 # channel-swap regression is detectable, and the set spans MPEG1/2/2.5,
-# mono/stereo, CBR/VBR, and Xing-present/absent to exercise the wrapper's
-# distinct frame paths.
+# mono/stereo, CBR/VBR, Xing-present/absent, and Layer II to exercise the
+# wrapper's distinct frame paths. No common encoder writes Layer I; the Layer I
+# tests build their frames in the test itself.
 #
-# Requires: ffmpeg with libmp3lame (tone generation + MP3 encoding) and the
-# lame CLI (only it exposes -p CRC protection, for the crc fixture).
+# Requires: ffmpeg with libmp3lame (tone generation + MP3 encoding; its native
+# mp2 encoder makes the Layer II fixtures) and the lame CLI (only it exposes -p
+# CRC protection, for the crc fixture).
 
 set -euo pipefail
 
@@ -90,5 +92,22 @@ ffmpeg -hide_banner -loglevel error -y \
 lame --quiet -p -b 128 data/crc_tmp.wav data/sine_mono_44100_crc.mp3
 rm -f data/crc_tmp.wav
 
+# Layer II (ffmpeg's native mp2 encoder; no Xing/Info frame, no gapless data).
+# MPEG1 stereo, and MPEG2 LSF mono (1152 samples per frame at both).
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=500:sample_rate=44100:duration=2" \
+    -f lavfi -i "sine=frequency=1700:sample_rate=44100:duration=2" \
+    -filter_complex "[0:a][1:a]join=inputs=2:channel_layout=stereo[a]" \
+    -map "[a]" -c:a mp2 -b:a 192k -f mp2 data/sine_stereo_44100_l2.mp2
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=440:sample_rate=24000:duration=1.5" \
+    -c:a mp2 -b:a 48k -f mp2 data/sine_mono_24000_l2.mp2
+# MPEG1 stereo at 64 kbps (32 per channel): the low-rate allocation table B.2c.
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=500:sample_rate=44100:duration=2" \
+    -f lavfi -i "sine=frequency=1700:sample_rate=44100:duration=2" \
+    -filter_complex "[0:a][1:a]join=inputs=2:channel_layout=stereo[a]" \
+    -map "[a]" -c:a mp2 -b:a 64k -f mp2 data/sine_stereo_44100_l2_64k.mp2
+
 echo "[test-data] generated:"
-ls -l data/*.mp3
+ls -l data/*.mp3 data/*.mp2

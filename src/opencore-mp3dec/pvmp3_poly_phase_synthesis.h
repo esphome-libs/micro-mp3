@@ -101,8 +101,12 @@ extern "C"
                                           int32          last,
                                           int16          *outPcm);
 
-    /* After the granule's last step: keep 480 values of filterbank history */
-    void pvmp3_poly_phase_synthesis_finish(tmp3dec_chan *pChVars);
+    /*
+     * After the block's last step: keep 480 values of filterbank history.
+     * blockSteps is the block's step count, FILTERBANK_BANDS except for
+     * Layer I (12).
+     */
+    void pvmp3_poly_phase_synthesis_finish(tmp3dec_chan *pChVars, int32 blockSteps);
 
 #ifdef __cplusplus
 }

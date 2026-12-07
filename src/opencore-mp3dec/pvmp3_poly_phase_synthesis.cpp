@@ -132,6 +132,12 @@
  *   pvmp3_poly_phase_synthesis_steps()  - time steps [first, last)
  *   pvmp3_poly_phase_synthesis_finish() - keeps 480 values of history
  *
+ * A block is normally a Layer III granule of FILTERBANK_BANDS (18) steps;
+ * Layer II frames use two such blocks. A Layer I frame is one block of 12
+ * steps: the equalizer still fills all 18 step slots, the 12 real steps land
+ * in the slots nearest the history (step k at circ_buffer[544 - 32k], as for
+ * Layer III), and the unused slots below are never read.
+ *
  * Each step's DCT runs in place on its own 32 entries of circ_buffer, and the
  * window reads only that step and older ones, so stopping after step k and
  * resuming at k + 1 needs nothing but the step index. The arithmetic is
@@ -180,11 +186,13 @@ void pvmp3_poly_phase_synthesis_steps(tmp3dec_chan   *pChVars,
                                       int16          *outPcm)
 {
     /*
-     * Step k's subband samples sit at circ_buffer[544 - 32*k], k = 0..17. The
-     * cursor points one step-sized block above the next step to run, so it
-     * ends at &circ_buffer[0] after step 17: running step k at the cursor
-     * itself would end the loop at &circ_buffer[-32], a pointer before the
-     * array, which is undefined behavior even if never dereferenced.
+     * Step k's subband samples sit at circ_buffer[544 - 32*k], k = 0..17 (or
+     * 0..11 for a Layer I block). The cursor points one step-sized block above
+     * the next step to run, so after a block's last step k it ends at
+     * &circ_buffer[544 - 32*k] (&circ_buffer[0] after step 17): running step
+     * k at the cursor itself would end an 18-step block at &circ_buffer[-32],
+     * a pointer before the array, which is undefined behavior even if never
+     * dereferenced.
      */
     int32 *next = &pChVars->circ_buffer[576 - (first << 5)];
     int32 *end  = &pChVars->circ_buffer[576 - (last << 5)];
@@ -218,9 +226,16 @@ void pvmp3_poly_phase_synthesis_steps(tmp3dec_chan   *pChVars,
 }
 
 
-void pvmp3_poly_phase_synthesis_finish(tmp3dec_chan *pChVars)
+void pvmp3_poly_phase_synthesis_finish(tmp3dec_chan *pChVars, int32 blockSteps)
 {
+    /*
+     * microMP3 CHANGE: the block's last step sits at circ_buffer[576 - 32 *
+     * blockSteps]; keep the 480 values from there up as history. A Layer III
+     * (and Layer II) block has FILTERBANK_BANDS steps, so that is upstream's
+     * &circ_buffer[0]. A Layer I block has 12, and the regions overlap, which
+     * memmove allows.
+     */
     pv_memmove(&pChVars->circ_buffer[576],
-               pChVars->circ_buffer,
+               &pChVars->circ_buffer[576 - (blockSteps << 5)],
                480*sizeof(*pChVars->circ_buffer));
 }

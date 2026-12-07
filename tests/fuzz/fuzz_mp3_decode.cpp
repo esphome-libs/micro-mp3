@@ -331,8 +331,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     pcfg.big_output = (cfg & 0x02) != 0;
     pcfg.stress_output = (cfg & 0x04) != 0;
     // bit 3: partial output. Bits 4..7 pick a buffer of 32..542 frames, from
-    // the 32-frame minimum to just under an MPEG-2/2.5 frame (576), so every
-    // MP3 frame of any version is output across several calls.
+    // the 32-frame minimum to just under a 576-sample frame (MPEG-2/2.5 Layer
+    // III), so every Layer II and III frame is output across several calls. A
+    // Layer I frame (384) is, for buffers below 384 frames.
     pcfg.output_frames =
         (cfg & 0x08) != 0 ? kStepFrames + static_cast<size_t>(cfg >> 4) * 34 : 0;
 
@@ -550,8 +551,8 @@ int main(int argc, char** argv) {
 
     // All-0xFF runs: every byte pair passes the 11-bit sync test but fails full
     // header validation, the adversarial resync input. A few lengths around the
-    // internal buffer size and the frame-straddle boundary.
-    for (size_t len : {2u, 4u, 31u, 1536u, 4096u}) {
+    // internal buffer size (1792) and the frame-straddle boundary.
+    for (size_t len : {2u, 4u, 31u, 1792u, 4096u}) {
         std::vector<uint8_t> ones(len, 0xFF);
         LLVMFuzzerTestOneInput(ones.data(), ones.size());
     }

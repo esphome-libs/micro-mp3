@@ -30,6 +30,9 @@ if(ENABLE_SANITIZERS)
 endif()
 
 # Build micro-mp3 as a standard host library
+# Layer I and II decoding is off by default in the library; build it here so
+# it is exercised (pass -DMICRO_MP3_LAYER12=OFF for the default configuration)
+option(MICRO_MP3_LAYER12 "Decode MPEG Layer I and II" ON)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/.. micro-mp3-build)
 
 add_executable(test_mp3_decoder test_mp3_decoder.cpp)
@@ -59,7 +62,10 @@ foreach(fixture
     sine_mono_8000.mp3
     sine_stereo_44100_vbr.mp3
     sine_stereo_44100_noxing.mp3
-    sine_mono_44100_crc.mp3)
+    sine_mono_44100_crc.mp3
+    sine_stereo_44100_l2.mp2
+    sine_mono_24000_l2.mp2
+    sine_stereo_44100_l2_64k.mp2)
     if(NOT EXISTS ${TEST_DATA_DIR}/${fixture})
         message(FATAL_ERROR "Test fixture missing: ${fixture}; run generate_test_data.sh first")
     endif()
@@ -86,6 +92,18 @@ set(DECODER_TESTS
     partial_output
     progress_contract
 )
+if(MICRO_MP3_LAYER12)
+    list(APPEND DECODER_TESTS
+        layer1_synthetic
+        layer_change
+        layer2_synthetic
+        layer2_extreme_codes
+        layer12_confirmation
+        layer12_input_edges
+    )
+else()
+    list(APPEND DECODER_TESTS layer12_disabled)
+endif()
 
 foreach(test_name IN LISTS DECODER_TESTS)
     add_test(NAME ${test_name}

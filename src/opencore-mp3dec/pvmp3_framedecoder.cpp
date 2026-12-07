@@ -117,6 +117,7 @@ Input
 #include "s_tmp3dec_file.h"
 #include "pvmp3_getbits.h"
 #include "mp3_mem_funcs.h"
+#include "pvmp3_layer12.h"
 
 
 /*----------------------------------------------------------------------------
@@ -203,9 +204,9 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
      * lowering it to 5 (to admit valid sub-32-byte frames) exposed it.
      * Found by libFuzzer + ASan.
      *
-     * Scoped to Layer III: side info (and the CRC read below) exist only for
-     * Layer III, the sole layer this decoder handles. Other layers never reach
-     * pvmp3_get_side_info and fall through to the UNSUPPORTED_LAYER path.
+     * Scoped to Layer III: side info exists only for Layer III. Layers I and
+     * II never reach pvmp3_get_side_info; for them the whole frame must be
+     * present before the CRC word is read (checked below).
      */
     if (info->layer_description == 3)
     {
@@ -223,12 +224,59 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
         }
     }
 
+    /*
+     * microMP3 CHANGE: Layers I and II are decoded too (pvmp3_layer12.cpp)
+     * when built with MICRO_MP3_LAYER12. MPEG 2.5 defines Layer III only, and
+     * layer_description 4 is the reserved layer.
+     */
+#ifdef MICRO_MP3_LAYER12
+    if (info->layer_description < 1 || info->layer_description > 3 ||
+            (info->layer_description != 3 && info->version_x == MPEG_2_5))
+#else
+    if (info->layer_description != 3)
+#endif
+    {
+        pExt->outputFrameSize = 0;
+        return UNSUPPORTED_LAYER;
+    }
+
+    /*
+     * microMP3 ADDITION: a Layer I or II frame is decoded from the input buffer
+     * in place (no bit reservoir), so the whole frame must be present before
+     * anything past the header, the CRC word included, is read.
+     */
+#ifdef MICRO_MP3_LAYER12
+    if (info->layer_description != 3)
+    {
+        int32 frame_length = pvmp3_layer12_frame_length(info);
+        uint32 frame_start = (pVars->inputStream.usedBits - 32) >> 3;
+        if (frame_length <= 0)
+        {
+            pExt->outputFrameSize = 0;
+            return UNSUPPORTED_FREE_BITRATE;
+        }
+        if (frame_start + (uint32)frame_length > pVars->inputStream.inputBufferCurrentLength)
+        {
+            pExt->outputFrameSize = 0;
+            return NO_ENOUGH_MAIN_DATA_ERROR;
+        }
+    }
+#endif
+
     pVars->num_channels = (info->mode == MPG_MD_MONO) ? 1 : 2;
     pExt->num_channels = pVars->num_channels;
 
-    int32 outputFrameSize = (info->version_x == MPEG_1) ?
-                            2 * SUBBANDS_NUMBER * FILTERBANK_BANDS :
-                            SUBBANDS_NUMBER * FILTERBANK_BANDS;
+    /*
+     * microMP3 CHANGE: frames are synthesized in blocks of time steps (32
+     * samples per channel each). MPEG-1 Layer III and every Layer II frame are
+     * two blocks of 18 steps (1152 samples), MPEG-2/2.5 Layer III one block of
+     * 18 (576), Layer I one block of 12 (384).
+     */
+    int32 numBlocks  = (info->layer_description == 2 ||
+                        (info->layer_description == 3 && info->version_x == MPEG_1)) ? 2 : 1;
+    int32 blockSteps = (info->layer_description == 1) ? 12 : FILTERBANK_BANDS;
+
+    int32 outputFrameSize = numBlocks * SUBBANDS_NUMBER * blockSteps;
 
     outputFrameSize = (info->mode == MPG_MD_MONO) ? outputFrameSize : outputFrameSize << 1;
 
@@ -269,7 +317,20 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     }
 
 
-    if (info->layer_description == 3)
+#ifdef MICRO_MP3_LAYER12
+    if (info->layer_description != 3)
+    {
+        errorCode = (info->layer_description == 2) ?
+                    pvmp3_decode_layer2(pExt, pVars, info, computed_crc, sent_crc) :
+                    pvmp3_decode_layer1(pExt, pVars, info, computed_crc, sent_crc);
+        if (errorCode != NO_DECODING_ERROR)
+        {
+            pExt->outputFrameSize = 0;
+            return errorCode;
+        }
+    }
+    else  /* Layer III */
+#endif
     {
         int32 gr;
         int32 ch;
@@ -589,22 +650,24 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
         errorCode = NO_DECODING_ERROR;
 
     }
-    else
-    {
-        /*
-         * The info on the header leads to an unsupported layer, more data
-         * will not fix this, so this is a bad frame,
-         */
-
-        pExt->outputFrameSize = 0;
-        return UNSUPPORTED_LAYER;
-    }
+    /*
+     * microMP3 CHANGE: upstream's final else (any other layer: return
+     * UNSUPPORTED_LAYER) is gone; unsupported layers are rejected right after
+     * the header now, so only Layer III reaches the branch above.
+     */
 
     pExt->inputBufferUsedLength = pVars->inputStream.usedBits >> 3;
     pExt->totalNumberOfBitsUsed += pVars->inputStream.usedBits;
     pExt->version = info->version_x;
     pExt->samplingRate = mp3_s_freq[info->version_x][info->sampling_frequency];
+#ifdef MICRO_MP3_LAYER12
+    pExt->bitRate = (info->layer_description == 3) ?
+                    mp3_bitrate[pExt->version][info->bitrate_index] :
+                    pvmp3_layer12_bitrate(info->layer_description, info->version_x,
+                                          info->bitrate_index);
+#else
     pExt->bitRate = mp3_bitrate[pExt->version][info->bitrate_index];
+#endif
 
 
     /*
@@ -622,8 +685,9 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
          *  microMP3 CHANGE: the frame's PCM is now pending, starting at
          *  granule 0, step 0. pvmp3_synthesize() writes it out.
          */
-        pVars->synthGranulesLeft = 1 + !(info->version_x);
+        pVars->synthGranulesLeft = numBlocks;
         pVars->synthStep         = 0;
+        pVars->synthBlockSteps   = blockSteps;
         pVars->synthEqualizer    = pExt->equalizerType;
     }
 
@@ -640,12 +704,14 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
  * microMP3 CHANGE: write up to maxSteps time steps of the pending frame's PCM
  * (SUBBANDS_NUMBER samples per channel each, interleaved) to pOutBuffer,
  * resuming where the previous call stopped. Returns the steps written: fewer
- * than maxSteps only when the frame runs out. A frame holds FILTERBANK_BANDS
- * steps per granule (18 for MPEG-2/2.5, 36 for MPEG-1).
+ * than maxSteps only when the frame runs out. A frame is synthGranulesLeft
+ * blocks of synthBlockSteps steps (a block is a Layer III granule): 2 x 18 for
+ * MPEG-1 Layer III and Layer II, 1 x 18 for MPEG-2/2.5 Layer III, 1 x 12 for
+ * Layer I.
  *
  * Each step is written for every channel before the next call, so the output
- * always ends on a whole number of interleaved steps. At the end of a granule
- * the filterbank history is kept, and granule 1's equalizer runs (see
+ * always ends on a whole number of interleaved steps. At the end of a block
+ * the filterbank history is kept, and block 1's equalizer runs (see
  * pvmp3_framedecoder()) with the equalizer the frame was decoded with.
  */
 int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
@@ -656,11 +722,12 @@ int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
 
     while (written < maxSteps && pVars->synthGranulesLeft > 0)
     {
+        int32 blockSteps = pVars->synthBlockSteps;
         int32 first = pVars->synthStep;
         int32 last  = first + (maxSteps - written);
-        if (last > FILTERBANK_BANDS)
+        if (last > blockSteps)
         {
-            last = FILTERBANK_BANDS;
+            last = blockSteps;
         }
 
         for (int32 ch = 0; ch < numChannels; ch++)
@@ -674,7 +741,7 @@ int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
         pOutBuffer += (last - first) * numChannels * SUBBANDS_NUMBER;
         written    += last - first;
 
-        if (last < FILTERBANK_BANDS)
+        if (last < blockSteps)
         {
             pVars->synthStep = last;
             break;
@@ -685,7 +752,7 @@ int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
         pVars->synthGranulesLeft--;
         for (int32 ch = 0; ch < numChannels; ch++)
         {
-            pvmp3_poly_phase_synthesis_finish(&pVars->perChan[ch]);
+            pvmp3_poly_phase_synthesis_finish(&pVars->perChan[ch], blockSteps);
             if (pVars->synthGranulesLeft > 0)
             {
                 pvmp3_poly_phase_synthesis_start(&pVars->perChan[ch],
@@ -714,7 +781,7 @@ void fillMainDataBuf(void  *pMem, int32 temp)
      * pvmp3 was written assuming pInputBuffer is a BUFSIZE-byte circular buffer,
      * so the original code only bounds-checks against BUFSIZE. The micro-mp3
      * wrapper hands pvmp3 either a caller-owned slice (zero-copy direct path)
-     * or the 1536-byte internal buffer; in both cases BUFSIZE is an overcommit
+     * or the 1792-byte internal buffer; in both cases BUFSIZE is an overcommit
      * and adversarial side-info can drive offset+temp past the real allocation.
      * Clamp temp so no read ever reaches past inputBufferCurrentLength. Downstream
      * Huffman/dequant parsing will then produce a garbage-data error we report
@@ -738,7 +805,8 @@ void fillMainDataBuf(void  *pMem, int32 temp)
      *  micro-mp3 wrapper instead hands pvmp3 a flat, non-circular slice: the
      *  clamp above bounds temp to inputBufferCurrentLength - offset, and the
      *  wrapper never sets inputBufferCurrentLength above MP3_INPUT_BUFFER_SIZE
-     *  (1536) or one frame (<= 1441), both below BUFSIZE (2048). So
+     *  (1792) or one frame (<= 1729, a Layer II frame; this path is Layer III
+     *  only, whose frames stay <= 1441), both below BUFSIZE (2048). So
      *  (offset + temp) < BUFSIZE always holds and the input read never wraps.
      *  The upstream input-wrapping branch was therefore dead -- and wrong for a
      *  flat buffer anyway -- so it is removed. The main-data ring still wraps,
@@ -946,6 +1014,7 @@ void pvmp3_resetDecoder(void  *pMem)
     /* microMP3 CHANGE: no frame output pending */
     pVars->synthGranulesLeft = 0;
     pVars->synthStep = 0;
+    pVars->synthBlockSteps = FILTERBANK_BANDS;
     pVars->synthEqualizer = flat;
 
 

@@ -169,7 +169,7 @@ int main(int argc, char* argv[]) {
     const char* base = std::strrchr(bit_path, '/');
     base = base ? base + 1 : bit_path;
 
-    // A stream we could not meaningfully decode (Layer I/II, free-format, etc.)
+    // A stream we could not meaningfully decode (free format, metadata only, etc.)
     // overlaps the reference for < half its samples; report that distinctly
     // instead of letting the empty-overlap MSE==0 sentinel read as a pass.
     const bool no_data = pcm.empty() || at0.compared * 2 < ref_count;

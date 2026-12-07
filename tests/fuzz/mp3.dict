@@ -1,4 +1,5 @@
-# libFuzzer dictionary for MP3 (MPEG 1/2/2.5 Layer III) fuzzing.
+# libFuzzer dictionary for MPEG audio (MPEG 1/2/2.5 Layer III, MPEG 1/2 Layers
+# I and II) fuzzing.
 # Format: one token per line, quoted C-escaped string.
 #
 # Tokens are deduplicated: libFuzzer ignores duplicate entries, so a byte
@@ -9,12 +10,22 @@
 # Layer III combinations are spelled out:
 #   FB MPEG1 L3, F3 MPEG2 L3, E3 MPEG2.5 L3,
 #   FA MPEG1 L3 (CRC), F2 MPEG2 L3 (CRC), E2 MPEG2.5 L3 (CRC)
+# and Layers I and II (MPEG 2.5 defines neither):
+#   FD MPEG1 L2, F5 MPEG2 L2, FF MPEG1 L1, F7 MPEG2 L1, with CRC FC, F4, FE, F6
+#   (FF FF is listed below, with the all-ones run)
 "\xff\xfb"
 "\xff\xf3"
 "\xff\xe3"
 "\xff\xfa"
 "\xff\xf2"
 "\xff\xe2"
+"\xff\xfd"
+"\xff\xf5"
+"\xff\xf7"
+"\xff\xfc"
+"\xff\xf4"
+"\xff\xfe"
+"\xff\xf6"
 
 # A bare leading sync byte (first half of a sync pair, also page-fill 0xFF).
 "\xff"

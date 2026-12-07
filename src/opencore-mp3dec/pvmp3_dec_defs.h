@@ -63,8 +63,9 @@
 //   "big enough to hold 4608 bytes == biggest mp3 frame"
 // which is wrong on two counts:
 //   1. 4608 is the biggest decoded PCM *output* size (1152 samples * 2ch * 2B),
-//      not a compressed MP3 frame. The biggest compressed frame is 1441 bytes
-//      (MPEG1 Layer III, 320 kbps, 32 kHz, padded).
+//      not a compressed MP3 frame. The biggest compressed Layer III frame is
+//      1441 bytes (MPEG1, 320 kbps, 32 kHz, padded). (Layer II frames reach
+//      1729 bytes but never use the reservoir; see pvmp3_layer12.cpp.)
 //   2. BUFSIZE isn't sized for one frame in the first place. It's the size of
 //      the bit reservoir ring buffer (mainDataBuffer[BUFSIZE]), which has to
 //      hold the current frame's main data PLUS up to 511 bytes of prior
@@ -82,16 +83,17 @@
 // buffer (in getNbits / getUpTo9bits / getUpTo17bits / fillMainDataBuf), which
 // implicitly assumes the caller supplies a BUFSIZE-byte circular buffer. The
 // micro-mp3 wrapper does not -- it hands pvmp3 a slice sized for one frame
-// (<= MP3_INPUT_BUFFER_SIZE == 1536 bytes). The wrapper is responsible for
+// (<= MP3_INPUT_BUFFER_SIZE == 1792 bytes). The wrapper is responsible for
 // keeping usedBits within inputBufferCurrentLength so the modulo arithmetic is
-// harmless (offset & (BUFSIZE-1) == offset whenever offset < 1536); the
+// harmless (offset & (BUFSIZE-1) == offset whenever offset < 1792); the
 // input-side bound check added to fillMainDataBuf in this fork closes the one
 // path where pvmp3 itself would have over-read.
 //
 // BUFSIZE therefore has two independent floors: the 1952-byte reservoir window
-// AND the requirement that it stay strictly greater than MP3_INPUT_BUFFER_SIZE
-// (1536) so the input-buffer mask remains a no-op. 2048 is the smallest power
-// of two satisfying both -- do not shrink it further.
+// AND the requirement that it stay above MP3_INPUT_BUFFER_SIZE (1792) plus the
+// bit reader's 3-byte prefetch, so the input-buffer mask remains a no-op
+// (mp3_decoder.cpp asserts MP3_INPUT_BUFFER_SIZE + 4 <= BUFSIZE). 2048 is the
+// smallest power of two satisfying both -- do not shrink it further.
 #define BUFSIZE   2048
 
 #define CHAN           2

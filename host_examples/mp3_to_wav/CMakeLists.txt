@@ -27,6 +27,9 @@ endif()
 
 # Add micro-mp3 as a subdirectory
 # This will build it as a standard library (not ESP-IDF component)
+# Layer I and II decoding is off by default in the library; build it here so
+# it is exercised (pass -DMICRO_MP3_LAYER12=OFF for the default configuration)
+option(MICRO_MP3_LAYER12 "Decode MPEG Layer I and II" ON)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../.. micro-mp3-build)
 
 # Create mp3_to_wav executable
