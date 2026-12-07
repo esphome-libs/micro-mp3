@@ -19,7 +19,7 @@ steps (32 samples per channel each):
    `pvmp3_poly_phase_synthesis_start()` (the equalizer, which copies the granule
    from `work_buf_int32` into `circ_buffer`), `pvmp3_poly_phase_synthesis_steps()`
    (time steps `[first, last)`, each a DCT-32 and a window) and
-   `pvmp3_poly_phase_synthesis_finish()` (the 480-value history `memmove`).
+   `pvmp3_poly_phase_synthesis_finish()` (the 480-value history copy).
    Each step's DCT runs in place on its own 32 entries of `circ_buffer`, and the
    window reads only that step and older ones, so output can stop after any
    step and resume at the next with nothing saved but the step index. The
@@ -70,6 +70,18 @@ The arithmetic is unchanged, only reordered: the per-channel work no longer
 interleaves with the other channel's synthesis. A frame written in one piece is
 bit-identical to upstream's order, with every equalizer preset, and so is one
 written in pieces.
+
+The new order also makes the original ESP32 faster. Its cache is small and
+shared by code fetched from flash and data in PSRAM. Upstream alternated the
+IMDCT and the synthesis filterbank for each granule and channel (eight
+alternating phases per MPEG-1 stereo frame), so each phase evicted the other's
+code and data. Now the IMDCT runs for every granule and channel first, and
+synthesis runs all its steps afterwards. Measured with cycle counters on an
+ESP32 (rev v1.0, 64 kbps stereo), synthesis takes 20% less time per frame and
+the IMDCT 28% less; the DSP code itself is unchanged. The ESP32-S3 (separate
+instruction and data caches, 32 KB and 64 KB as the decode benchmark
+configures them) and the ESP32-P4 (separate L1 caches backed by a 128 KB L2)
+show no such gain.
 
 ### `pvmp3_framedecoder.cpp`
 
@@ -426,9 +438,15 @@ backward-compatible stereo mix.
 - `pvmp3_synthesize()` uses `synthBlockSteps` in place of the constant
   `FILTERBANK_BANDS`.
 - `pvmp3_poly_phase_synthesis_finish()` takes the block's step count and keeps
-  the 480 values above its last step as history (`memmove` from
-  `&circ_buffer[576 - 32 * blockSteps]`). For 18 steps that is upstream's
-  `&circ_buffer[0]`, so Layer III output is byte-identical.
+  the 480 values above its last step as history, copied from
+  `&circ_buffer[576 - 32 * blockSteps]`. For 18 steps that is upstream's
+  `&circ_buffer[0]`, so Layer III output is byte-identical. The copy uses only
+  `memcpy`, as GCC compiled upstream's constant-address `memmove`: the 18-step
+  copy does not overlap, and Layer I's 12-step copy, which does, runs as two
+  non-overlapping copies, top part first. A variable-source `memmove` for every
+  block cost 364 us per frame on the ESP32-S3, whose ROM `memmove` copies one
+  byte at a time (about 20% of the decode at 128 kbps), and about 9% of the
+  decode on the original ESP32; the ESP32-P4 was unaffected.
 
 ## Removed Files
 

@@ -230,12 +230,41 @@ void pvmp3_poly_phase_synthesis_finish(tmp3dec_chan *pChVars, int32 blockSteps)
 {
     /*
      * microMP3 CHANGE: the block's last step sits at circ_buffer[576 - 32 *
-     * blockSteps]; keep the 480 values from there up as history. A Layer III
-     * (and Layer II) block has FILTERBANK_BANDS steps, so that is upstream's
-     * &circ_buffer[0]. A Layer I block has 12, and the regions overlap, which
-     * memmove allows.
+     * blockSteps]; keep the 480 values from there up as history, at
+     * circ_buffer[576..1055]. Copy with memcpy only, never memmove: GCC
+     * compiled upstream's constant-address memmove as memcpy, and the
+     * ESP32-S3's ROM memmove copies one byte at a time. A memmove here cost
+     * 364 us per frame on the S3 (about 20% of the decode at 128 kbps).
      */
-    pv_memmove(&pChVars->circ_buffer[576],
-               &pChVars->circ_buffer[576 - (blockSteps << 5)],
-               480*sizeof(*pChVars->circ_buffer));
+    if (blockSteps == FILTERBANK_BANDS)
+    {
+        /*
+         * Layer III and Layer II: upstream's source, &circ_buffer[0]. The
+         * source [0, 480) and destination [576, 1056) do not overlap.
+         */
+        pv_memcpy(&pChVars->circ_buffer[576],
+                  &pChVars->circ_buffer[0],
+                  480*sizeof(*pChVars->circ_buffer));
+    }
+    else if (blockSteps == 12)
+    {
+        /*
+         * Layer I: the source [192, 672) overlaps the destination [576, 1056)
+         * on [576, 672). Move that top part first, to [960, 1056), then the
+         * rest, [192, 576) to [576, 960); neither copy overlaps itself.
+         */
+        pv_memcpy(&pChVars->circ_buffer[960],
+                  &pChVars->circ_buffer[576],
+                  96*sizeof(*pChVars->circ_buffer));
+        pv_memcpy(&pChVars->circ_buffer[576],
+                  &pChVars->circ_buffer[192],
+                  384*sizeof(*pChVars->circ_buffer));
+    }
+    else
+    {
+        /* Not reached: blocks are 18 or 12 steps */
+        pv_memmove(&pChVars->circ_buffer[576],
+                   &pChVars->circ_buffer[576 - (blockSteps << 5)],
+                   480*sizeof(*pChVars->circ_buffer));
+    }
 }
