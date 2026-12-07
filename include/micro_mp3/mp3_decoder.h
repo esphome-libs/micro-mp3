@@ -613,9 +613,13 @@ private:
 
     /// @brief Classify bytes left in the internal buffer after a frame was removed
     ///
-    /// Bytes buffered to confirm a Layer I/II frame stay behind when it is
-    /// removed. When a tag confirmed it they start that tag, which is then
-    /// skipped (ID3v1) or continued (ID3v2, APE) like one found in the input.
+    /// Bytes buffered past a frame stay behind when it is removed: the 4 that
+    /// confirmed a Layer I/II frame, or more after a resync inside a longer
+    /// buffered candidate. They start at a frame boundary, so a tag there is
+    /// skipped like one found in the input: a whole buffered tag is removed
+    /// and the bytes after it classified in turn, a tag running past the
+    /// buffer is skipped from the input, and the start of a tag header goes
+    /// to the tag-continuation paths.
     void classify_leftover();
 
     /// @brief Drop the internal buffer's first byte and resync on the next sync candidate

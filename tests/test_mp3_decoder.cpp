@@ -140,6 +140,8 @@ struct DecodeOutput {
     size_t info_ready_events{0};   // count of MP3_STREAM_INFO_READY returns
     size_t info_bytes_consumed{0}; // bytes_consumed reported on the info return
     size_t decode_errors{0};       // count of recoverable MP3_DECODE_ERROR returns
+    // cppcheck-suppress unusedStructMember ; read only by MICRO_MP3_LAYER12 tests
+    size_t info_changed_events{0}; // MP3_STREAM_INFO_CHANGED returns (decode_with_empty_polls)
 };
 
 // Drive a decoder over `data`, offering at most `chunk` input bytes per call
@@ -1827,6 +1829,7 @@ static DecodeOutput decode_with_empty_polls(const std::vector<uint8_t>& data, si
             continue;
         }
         if (r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+            out.info_changed_events++;
             continue;
         }
         if (r < 0) {
@@ -1960,6 +1963,92 @@ static bool test_layer12_input_edges() {
                                 expected.pcm.size());
                     return false;
                 }
+            }
+        }
+    }
+
+    // A resync inside a long unconfirmed candidate can leave more than a tag's
+    // start behind a decoded frame: here a whole tag and the next frame's
+    // start. The tag goes and the audio after it stays. The candidate is a
+    // Layer II header (626-byte frame) before a frame; the next 4 bytes after
+    // its frame do not confirm it
+    {
+        std::vector<size_t> starts;
+        for (size_t off = 0; off < mp3.size();) {
+            const size_t len = frame_length_at(mp3.data() + off, mp3.size() - off);
+            CHECK(len > 0);
+            starts.push_back(off);
+            off += len;
+        }
+        CHECK(starts.size() > 8);
+        const size_t k = starts.size() / 2;
+        const size_t len_k = starts[k + 1] - starts[k];
+        CHECK(fake.size() + len_k + 128 + 16 < 626);  // tag and more audio inside
+
+        std::vector<uint8_t> id3v1 = {'T', 'A', 'G'};
+        id3v1.resize(128, 0x20);
+        std::vector<uint8_t> id3v2 = {'I', 'D', '3', 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 32};
+        id3v2.resize(10 + 32, 0x20);
+        for (const std::vector<uint8_t>* tag : {&id3v1, &id3v2}) {
+            std::vector<uint8_t> data(mp3.begin(),
+                                      mp3.begin() + static_cast<std::ptrdiff_t>(starts[k]));
+            data.insert(data.end(), fake.begin(), fake.end());
+            data.insert(data.end(), mp3.begin() + static_cast<std::ptrdiff_t>(starts[k]),
+                        mp3.begin() + static_cast<std::ptrdiff_t>(starts[k + 1]));
+            data.insert(data.end(), tag->begin(), tag->end());
+            data.insert(data.end(), mp3.begin() + static_cast<std::ptrdiff_t>(starts[k + 1]),
+                        mp3.end());
+            for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+                Mp3Decoder dec;
+                DecodeOutput out = decode_stream(dec, data.data(), data.size(), chunk);
+                CHECK(!out.errored);
+                CHECK_EQ(out.decode_errors, 0);
+                if (!outputs_equal(out, ref)) {
+                    std::printf("    %s tag after resync chunk=%zu: %zu samples vs %zu\n",
+                                tag == &id3v1 ? "ID3v1" : "ID3v2", chunk, out.pcm.size(),
+                                ref.pcm.size());
+                    return false;
+                }
+            }
+        }
+    }
+
+    // A Layer II to Layer III switch whose first frame is a Xing/Info frame,
+    // confirmed by a tag: the tag is skipped once the Info frame is, so a
+    // frame header inside it is not decoded
+    {
+        std::vector<uint8_t> l2 = read_file("sine_stereo_44100_l2.mp2");
+        std::vector<uint8_t> xing = read_file("sine_stereo_44100.mp3");
+        CHECK(l2.size() > 700);
+        CHECK(!xing.empty());
+        const size_t info_len = frame_length_at(xing.data(), xing.size());
+        CHECK(info_len > 0);
+        CHECK(info_len + 4 < xing.size());
+        std::vector<uint8_t> plain = l2;
+        plain.insert(plain.end(), xing.begin(), xing.end());
+        DecodeOutput expected = decode_with_empty_polls(plain, SIZE_MAX, false);
+        CHECK(!expected.errored);
+
+        // The tag holds the stream's second frame header
+        std::vector<uint8_t> id3v1 = {'T', 'A', 'G'};
+        id3v1.resize(128, 0x20);
+        for (size_t i = 0; i < 4; i++) {
+            id3v1[8 + i] = xing[info_len + i];
+        }
+        std::vector<uint8_t> data = l2;
+        data.insert(data.end(), xing.begin(),
+                    xing.begin() + static_cast<std::ptrdiff_t>(info_len));
+        data.insert(data.end(), id3v1.begin(), id3v1.end());
+        data.insert(data.end(), xing.begin() + static_cast<std::ptrdiff_t>(info_len), xing.end());
+        for (size_t chunk : {static_cast<size_t>(7), static_cast<size_t>(100)}) {
+            DecodeOutput out = decode_with_empty_polls(data, chunk, false);
+            CHECK(!out.errored);
+            CHECK_EQ(out.decode_errors, 0);
+            CHECK_EQ(out.info_changed_events, 1);
+            if (!outputs_equal(out, expected)) {
+                std::printf("    Info frame then tag chunk=%zu: %zu samples vs %zu\n", chunk,
+                            out.pcm.size(), expected.pcm.size());
+                return false;
             }
         }
     }

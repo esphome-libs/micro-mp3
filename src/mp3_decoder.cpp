@@ -131,6 +131,9 @@ constexpr bool is_sync_pair(uint8_t byte0, uint8_t byte1) {
 // album art fits easily.
 constexpr size_t MP3_MAX_MIDSTREAM_TAG_SIZE = static_cast<size_t>(16) * 1024 * 1024;
 
+// ID3v2: 10-byte header starting with "ID3".
+constexpr size_t MP3_ID3V2_HEADER_SIZE = 10;
+
 // ID3v1: fixed 128-byte trailer starting with "TAG".
 constexpr size_t MP3_ID3V1_TAG_SIZE = 128;
 constexpr size_t MP3_ID3V1_MAGIC_SIZE = 3;
@@ -1175,20 +1178,48 @@ bool Mp3Decoder::holds_current_stream_frame() const {
 }
 
 void Mp3Decoder::classify_leftover() {
-    // The bytes left after a frame that a tag confirmed start that tag: skip
-    // it like a tag found in the input, rather than resyncing into it
-    if (this->input_buffer_fill_ == 0) {
-        return;
+    // Bytes left in the buffer after a frame start at a frame boundary: a tag
+    // that confirmed a Layer I/II frame, or anything a resync inside a longer
+    // buffered candidate left behind. A tag starting there is skipped like one
+    // found in the input, rather than resynced into (a frame header inside it
+    // would be decoded as audio). A whole buffered tag is removed and the
+    // bytes after it are classified in turn; the start of one is left to the
+    // tag-continuation paths, which take fragments shorter than the header
+    // they complete.
+    while (this->input_buffer_fill_ > 0) {
+        const uint8_t* buf = this->input_buffer_;
+        const size_t fill = this->input_buffer_fill_;
+        size_t tag_size = 0;
+        if (is_id3v2_prefix(buf, fill)) {
+            if (fill < MP3_ID3V2_HEADER_SIZE) {
+                this->pending_tag_ = PendingTag::ID3V2;
+                return;
+            }
+            tag_size = Mp3Decoder::parse_id3v2_tag_size(buf, fill);
+            if (this->probe_done_ && tag_size > MP3_MAX_MIDSTREAM_TAG_SIZE) {
+                tag_size = 0;
+            }
+        } else if (this->probe_done_ && is_id3v1_prefix(buf, fill)) {
+            if (fill < MP3_ID3V1_MAGIC_SIZE) {
+                this->pending_tag_ = PendingTag::ID3V1;
+                return;
+            }
+            tag_size = MP3_ID3V1_TAG_SIZE;
+        } else if (this->probe_done_ && is_ape_prefix(buf, fill)) {
+            if (fill < MP3_APE_BLOCK_SIZE) {
+                this->pending_tag_ = PendingTag::APE;
+                return;
+            }
+            tag_size = parse_ape_tag_size(buf, fill);
+        }
+        if (tag_size == 0) {
+            return;  // No tag here (or an implausible one): the resync path takes it
+        }
+        const size_t skip = std::min(fill, tag_size);
+        std::memmove(this->input_buffer_, this->input_buffer_ + skip, fill - skip);
+        this->input_buffer_fill_ = fill - skip;
+        this->tag_skip_remaining_ = tag_size - skip;
     }
-    if (this->probe_done_ && is_id3v1_prefix(this->input_buffer_, this->input_buffer_fill_) &&
-        this->input_buffer_fill_ >= MP3_ID3V1_MAGIC_SIZE) {
-        // The continuation path only completes a partial magic, so skip the
-        // fixed-size trailer from here (the buffered bytes are its start)
-        this->tag_skip_remaining_ = MP3_ID3V1_TAG_SIZE - this->input_buffer_fill_;
-        this->input_buffer_fill_ = 0;
-        return;
-    }
-    this->pending_tag_ = this->classify_fragment(this->input_buffer_, this->input_buffer_fill_);
 }
 
 bool Mp3Decoder::confirms_frame(const uint8_t* next, const Mp3FrameInfo& info) {
@@ -1491,6 +1522,7 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
             }
             this->input_buffer_fill_ = remaining;
             this->expected_frame_length_ = 0;
+            this->classify_leftover();
             // bytes_consumed already reflects the bytes taken from `input` this
             // call; frame_decoded stays false so no PCM is emitted.
             return MP3_OK;
