@@ -4,7 +4,7 @@ Benchmarks MP3 decoding performance by decoding three 30-second MP3 clips in a l
 
 ## Features
 
-- Three embedded 30-second test audio clips (public domain):
+- Three 30-second test audio clips (public domain), linked into flash from `main/clip_{64k,128k,320k}.mp3` with ESP-IDF's `EMBED_FILES` (see `main/CMakeLists.txt`):
   - **64 kbps**: stereo (~235KB)
   - **128 kbps**: stereo (~470KB)
   - **320 kbps**: stereo (~1174KB)
@@ -223,7 +223,7 @@ All tasks decode simultaneously with correct results, confirming that separate i
 
 ## Regenerating Test Audio
 
-The included test audio uses a public domain recording. To regenerate or use different audio:
+The included test audio uses a public domain recording. To regenerate or use different audio, write the new clips over the ones in `main/`; the build embeds them as they are:
 
 ```bash
 # Download source (e.g., Beethoven Symphony No. 3 from Musopen on Archive.org)
@@ -232,19 +232,13 @@ curl -L -o source.flac "https://..."
 # Extract 30 seconds starting at 1:00
 
 # MP3 at 64kbps
-ffmpeg -i source.flac -ss 60 -t 30 -c:a libmp3lame -b:a 64k main/test_audio_mp3_64k.mp3
+ffmpeg -i source.flac -ss 60 -t 30 -c:a libmp3lame -b:a 64k main/clip_64k.mp3
 
 # MP3 at 128kbps
-ffmpeg -i source.flac -ss 60 -t 30 -c:a libmp3lame -b:a 128k main/test_audio_mp3_128k.mp3
+ffmpeg -i source.flac -ss 60 -t 30 -c:a libmp3lame -b:a 128k main/clip_128k.mp3
 
 # MP3 at 320kbps
-ffmpeg -i source.flac -ss 60 -t 30 -c:a libmp3lame -b:a 320k main/test_audio_mp3_320k.mp3
-
-# Convert each to a C header (edit variable names to match the existing headers)
-xxd -i main/test_audio_mp3_64k.mp3 > main/test_audio_mp3_64k.h
-xxd -i main/test_audio_mp3_128k.mp3 > main/test_audio_mp3_128k.h
-xxd -i main/test_audio_mp3_320k.mp3 > main/test_audio_mp3_320k.h
-# xxd derives variable names from the path, so rename e.g. main_test_audio_mp3_64k_mp3 to test_audio_mp3_64k
+ffmpeg -i source.flac -ss 60 -t 30 -c:a libmp3lame -b:a 320k main/clip_320k.mp3
 ```
 
 Keep clips ~30 seconds to fit in flash.
