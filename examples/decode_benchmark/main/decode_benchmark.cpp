@@ -34,7 +34,6 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "micro_mp3/mp3_decoder.h"
-#include "sdkconfig.h"
 // script/cppcheck.sh passes -D__CPPCHECK__ so cppcheck skips the ~12 MB of embedded audio arrays,
 // which took over 90 s of every run to tokenize; the analysis needs only their names.
 #ifndef __CPPCHECK__
@@ -51,14 +50,9 @@
 
 static const char* const TAG = "DECODE_BENCH";
 
-// The plain ESP32 cannot keep three or more concurrent streams near real time, so it stops at two.
-// Define DECODE_BENCH_MAX_CONCURRENT_TASKS at build time to override.
+// Define DECODE_BENCH_MAX_CONCURRENT_TASKS at build time to change the task cap.
 #ifndef DECODE_BENCH_MAX_CONCURRENT_TASKS
-#if CONFIG_IDF_TARGET_ESP32
-#define DECODE_BENCH_MAX_CONCURRENT_TASKS 2
-#else
 #define DECODE_BENCH_MAX_CONCURRENT_TASKS 4
-#endif
 #endif
 
 static const int MAX_CONCURRENT_TASKS = DECODE_BENCH_MAX_CONCURRENT_TASKS;
