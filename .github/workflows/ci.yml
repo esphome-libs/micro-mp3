@@ -225,47 +225,75 @@ jobs:
 
   # The ESP32 apps in examples/, built as their READMEs build them: one build directory per
   # target with its sdkconfig inside (ESP-IDF adds the target's sdkconfig.defaults.<target>).
+  # One job per build, so the builds run in parallel. A build named <target>_layer12 also turns
+  # on the optional Layer I and II decoding.
   esp-idf:
-    name: ESP-IDF Build (${{ matrix.example }})
+    name: ESP-IDF Build (${{ matrix.example }}, ${{ matrix.build }})
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    # Keep the version in the ccache key below in step with this image.
     container: espressif/idf:v5.5.6
     strategy:
       fail-fast: false
       matrix:
         include:
-          - example: decode_benchmark
-            builds: esp32 esp32s3 esp32p4
-            # Also built with the optional Layer I and II decoding on
-            layer12_builds: esp32s3
+          - { example: decode_benchmark, build: esp32 }
+          - { example: decode_benchmark, build: esp32s3 }
+          - { example: decode_benchmark, build: esp32p4 }
+          - { example: decode_benchmark, build: esp32s3_layer12 }
+    env:
+      # Relative to the workspace, so the cache action and the build agree on it: inside a job
+      # container, github.workspace names the host's path rather than the container's.
+      CCACHE_REL_DIR: .ccache
+      CCACHE_KEY_PREFIX: ccache-idf-v5.5.6-${{ matrix.example }}-${{ matrix.build }}-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build ${{ matrix.example }}
+      # ESP-IDF compiles through ccache when it is on PATH, as it is in this image, but each job
+      # starts with an empty one. Almost every object is ESP-IDF's own and the same on every run.
+      # Only main saves (below), so every PR restores main's newest entry, as with the apt cache.
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_REL_DIR }}
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CCACHE_KEY_PREFIX }}
+
+      - name: Build ${{ matrix.example }} (${{ matrix.build }})
         shell: bash
         env:
           EXAMPLE: ${{ matrix.example }}
-          BUILDS: ${{ matrix.builds }}
-          LAYER12_BUILDS: ${{ matrix.layer12_builds }}
+          BUILD: ${{ matrix.build }}
         run: |
           # The container runs as root over a checkout owned by the runner user; without this,
           # ESP-IDF's git describe for the project version fails as a dubious-ownership error.
           git config --global --add safe.directory '*'
+          export CCACHE_DIR="${PWD}/${CCACHE_REL_DIR}"
           . "$IDF_PATH/export.sh"
+          ccache --zero-stats > /dev/null
           cd "examples/$EXAMPLE"
-          for b in $BUILDS; do
-            echo "Building $b"
-            idf.py -B "build/$b" -DSDKCONFIG="build/$b/sdkconfig" set-target "$b" build
-          done
-          # ESP-IDF also adds each defaults file's .<target> variant
-          mkdir -p build
-          echo "CONFIG_MICRO_MP3_LAYER12=y" > build/layer12.defaults
-          for b in $LAYER12_BUILDS; do
-            echo "Building $b with Layer I and II"
-            idf.py -B "build/$b-layer12" -DSDKCONFIG="build/$b-layer12/sdkconfig" \
-              -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;build/layer12.defaults" set-target "$b" build
-            grep -q '^CONFIG_MICRO_MP3_LAYER12=y' "build/$b-layer12/sdkconfig"
-          done
+          extra=()
+          if [[ "$BUILD" == *_layer12 ]]; then
+            # ESP-IDF also adds each defaults file's .<target> variant
+            mkdir -p build
+            echo "CONFIG_MICRO_MP3_LAYER12=y" > build/layer12.defaults
+            extra+=("-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;build/layer12.defaults")
+          fi
+          idf.py -B "build/$BUILD" -DSDKCONFIG="build/$BUILD/sdkconfig" "${extra[@]}" set-target "${BUILD%%_*}" build
+          if [[ "$BUILD" == *_layer12 ]]; then
+            grep -q '^CONFIG_MICRO_MP3_LAYER12=y' "build/$BUILD/sdkconfig"
+          fi
+          ccache --show-stats
+          # ccache refreshes an entry's timestamp on every hit, so this drops what the build no
+          # longer uses, keeping the saved entry from growing with each ESP-IDF or source change.
+          ccache --evict-older-than 1d
+
+      - name: Save ccache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_REL_DIR }}
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
   # Single aggregating status for branch protection: require only "CI success" instead of every job.
   # always() so it reports even when a job fails; skipped dependencies are treated as passing (only

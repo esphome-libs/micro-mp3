@@ -35,9 +35,13 @@
 #include "freertos/task.h"
 #include "micro_mp3/mp3_decoder.h"
 #include "sdkconfig.h"
+// script/cppcheck.sh passes -D__CPPCHECK__ so cppcheck skips the ~12 MB of embedded audio arrays,
+// which took over 90 s of every run to tokenize; the analysis needs only their names.
+#ifndef __CPPCHECK__
 #include "test_audio_mp3_128k.h"
 #include "test_audio_mp3_320k.h"
 #include "test_audio_mp3_64k.h"
+#endif
 
 #include <cinttypes>
 #include <cmath>
