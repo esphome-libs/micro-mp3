@@ -52,4 +52,16 @@ menu "microMP3 Decoder"
 
     endchoice
 
+    config MICRO_MP3_LAYER12
+        bool "Decode MPEG Layer I and II"
+        default n
+        help
+            Also decode MPEG-1 and MPEG-2 Layer I (.mp1) and Layer II (.mp2)
+            streams, as used in DAB and DVB broadcast audio. MP3 files and
+            streams are Layer III and decode either way.
+
+            Adds about 8.5 KB of flash (ESP32-S3) and 256 bytes to the input
+            buffer. Off, Layer I and II frames are not recognized: the decoder
+            skips them as it skips any other non-MP3 data.
+
 endmenu

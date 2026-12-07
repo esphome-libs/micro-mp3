@@ -101,8 +101,9 @@ extern "C"
          * pending; pvmp3_synthesize() writes it out in time steps (32 samples
          * per channel), stopping wherever the caller's buffer is full.
          */
-        int32           synthGranulesLeft; /* granules still to synthesize, 0 = nothing pending */
-        int32           synthStep;         /* next time step of the current granule */
+        int32           synthGranulesLeft; /* blocks still to synthesize, 0 = nothing pending */
+        int32           synthStep;         /* next time step of the current block */
+        int32           synthBlockSteps;   /* steps per block: 18 (a Layer III granule), 12 for Layer I */
         int32           synthEqualizer;    /* e_equalization the frame was decoded with */
     } tmp3dec_file;
 

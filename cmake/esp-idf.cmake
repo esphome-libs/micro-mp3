@@ -106,6 +106,13 @@ function(mp3_configure_esp_idf COMPONENT_LIB COMPONENT_DIR)
         message(STATUS "micro-mp3: Decoder memory preference: internal only")
     endif()
 
+    # Optional Layer I and II decoding via Kconfig. PUBLIC: the API header
+    # sizes MP3_INPUT_BUFFER_SIZE by it, so consumers must see it too.
+    if(CONFIG_MICRO_MP3_LAYER12)
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC MICRO_MP3_LAYER12)
+        message(STATUS "micro-mp3: Layer I and II decoding enabled")
+    endif()
+
     # Suppress warnings for old OpenCore C++ code
     target_compile_options(${COMPONENT_LIB} PRIVATE
         -Wno-unused-variable

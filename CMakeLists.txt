@@ -64,6 +64,10 @@ if(ESP_IDF_BUILD)
 else()
     project(micro_mp3 VERSION 0.5.0 LANGUAGES CXX)
 
+    # Optional Layer I and II decoding (the ESP-IDF build takes it from
+    # Kconfig, CONFIG_MICRO_MP3_LAYER12). Off by default, as there.
+    option(MICRO_MP3_LAYER12 "Decode MPEG Layer I and II" OFF)
+
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/host.cmake)
 
     # Get sources

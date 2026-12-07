@@ -40,6 +40,7 @@ function(mp3_get_sources)
         ${MP3_DIR}/pvmp3_get_side_info.cpp
         ${MP3_DIR}/pvmp3_huffman_parsing.cpp
         ${MP3_DIR}/pvmp3_imdct_synth.cpp
+        ${MP3_DIR}/pvmp3_layer12.cpp
         ${MP3_DIR}/pvmp3_mdct_18.cpp
         ${MP3_DIR}/pvmp3_mdct_6.cpp
         ${MP3_DIR}/pvmp3_mpeg2_get_scale_data.cpp

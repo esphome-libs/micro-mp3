@@ -1,8 +1,8 @@
 # microMP3 ISO conformance
 
-Decodes the standard ISO/IEC 11172-4 and 13818-4 Layer III conformance
-bitstreams with `Mp3Decoder` and compares the PCM against the reference output
-that ships with each vector, sample for sample. Verifies that the fixed-point
+Decodes the standard ISO/IEC 11172-4 and 13818-4 Layer I, II and III
+conformance bitstreams with `Mp3Decoder` and compares the PCM against the
+reference output that ships with each vector, sample for sample. Verifies that the fixed-point
 decoder reproduces the reference audio to the accuracy the standard defines.
 
 ## Measurements
@@ -26,8 +26,9 @@ reference:
 - **Peak bound:** max |diff| at most `2^-14` of full scale = **2 LSB** at 16-bit.
 
 That sweep is not in this set. Every gated vector but one still meets both the
-~101 dB RMS bound and the 2 LSB peak, landing at ~101.4-102.2 dB. The exception
-is `M2L3_noise`, a full-scale noise signal, at 99.2 dB.
+~101 dB RMS bound and the 2 LSB peak: Layer III lands at ~101.4-102.2 dB (107.9
+for the one-frame tag vectors), Layers I and II at ~101.5-105.2 dB. The
+exception is `M2L3_noise`, a full-scale noise signal, at 99.2 dB.
 
 The gate's PSNR floor is **96 dB** (minimp3's threshold), set below `M2L3_noise`
 rather than at the full-accuracy ~101 dB so that vector passes; it stays well
@@ -44,17 +45,38 @@ from [lieff/minimp3](https://github.com/lieff/minimp3) via a sparse,
 blob-filtered checkout of just its `vectors/` directory, pinned to a fixed
 commit (`MINIMP3_REF` in the script) for reproducibility. They land in
 `vectors/` (gitignored). The set covers MPEG-1, MPEG-2, and MPEG-2.5 Layer III
-across the sample rates, channel modes, and block types in the ISO suites, plus
-minimp3's non-standard and adversarial additions.
+across the sample rates, channel modes, and block types in the ISO suites;
+MPEG-1 Layer I (`l1-*`) and MPEG-1 and MPEG-2 LSF Layer II (`l2-*`); the
+`ILL2_*`/`ILL4_*` Layer II set, which includes MPEG-2 multichannel streams
+(decoded as their backward-compatible stereo mix), over-allocated frames,
+scalefactor 63, and Layer I and III streams; plus minimp3's non-standard and
+adversarial additions.
 
 Some vectors are decoded and reported but excluded from the gate, because they
 test robustness rather than accuracy:
 
 - `*sideinfo*`: corrupt side information; the decoder must stay alive and
   resynchronize, not match a reference.
-- `l3-he_free`: free-format, rejected by design (reported `NODATA`).
+- `l3-he_free`, `l2-nonstandard-free_format` (Layer II),
+  `l2-nonstandard-fl1_fl2_ff` (Layer I): free format, rejected by design
+  (reported `NODATA`).
 - `*vbrtag-oob-read`: adversarial out-of-bounds-read regression vector
   (`NODATA`).
+
+`ILL2_overalloc2` is skipped by the gate because its reference is empty: it is
+a lone Layer II frame followed by junk bytes, which minimp3 will not sync on.
+This decoder gives no audio for it either, since a Layer I or II header is
+accepted only when the next frame's header (or the end of the input) confirms
+it.
+
+`ILL2_wrongcrc` and `ILL4_wrongcrc` decode normally: their wrong CRC is the
+MPEG-2 multichannel extension's, inside the ancillary data a stereo decoder
+skips, and the base frame's CRC is valid.
+
+`l2-nonstandard-test32-size` is gated: one frame's bit allocation claims more
+bits than the frame holds. The decoder drops that frame as corrupt
+(`MP3_DECODE_ERROR`, `errs=1`) and restarts the filterbank, as the reference
+decoder does, and the rest matches at offset 0.
 
 Two vectors that decode with a frame offset are not excluded; the decode is
 correct and the harness accounts for the offset:
@@ -84,19 +106,20 @@ count, the offset-0 metrics, and the best-aligned metrics:
 VECTOR                         RESULT
 l3-compl.bit    rate=48000 ch=1 dec/ch=248832 ref/ch=248832 errs=0 | PSNR@0=102.18 maxdiff@0=1 | off=0 PSNR=102.18 maxdiff=1 | PASS
 ...
-RESULT: all 24 gated Layer III vectors >= 96 dB PSNR and <= 2 LSB peak
+RESULT: all 67 gated Layer I/II/III vectors >= 96 dB PSNR and <= 2 LSB peak
 ```
 
 `PASS`/`FAIL` is per the gate above. `NODATA` marks a stream this decoder does
 not meaningfully decode (output overlaps the reference for less than half its
-samples); it is not counted as a failure.
+samples). It fails a gated vector, so a regression that stops a layer from
+decoding cannot pass; only the excluded vectors above may report it.
 
 ## Partial output
 
 `run_conformance.sh --partial` checks decoding into output buffers smaller than
 an MP3 frame instead of accuracy. It builds the `partial` tool with
 AddressSanitizer and UndefinedBehaviorSanitizer (into `build-partial/`) and,
-for every Layer III vector, decodes with buffers of 32 frames (the minimum, one
+for every vector, decodes with buffers of 32 frames (the minimum, one
 polyphase synthesis time step), 33, 100 and 32 frames short of an MP3 frame,
 plus a 33-frame buffer fed 37 input bytes at a time. Each must be
 byte-identical to the decode with a whole-frame buffer, fed the same way. Every
@@ -107,13 +130,16 @@ VECTOR                                       RESULT
 l3-compl.bit                                 samples=248832 spf=1152 | PASS
 l3-nonstandard-id3v2-only.bit                | EMPTY
 ...
-RESULT: all 29 compared Layer III vectors byte-identical with small output buffers (8 skipped: no audio or rejected)
+RESULT: all 72 compared Layer I/II/III vectors byte-identical with small output buffers (11 skipped: no audio or rejected)
 ```
 
 `EMPTY` (the whole-frame decode produced no audio) and `REJECTED` (it returned
-a fatal decoder error) are skipped. Anything else that does not end in `PASS`,
-including a crash, a sanitizer report, a timeout or any nonzero exit, fails the
-run, and so does a run in which no vector was compared.
+a fatal decoder error) are skipped for the vectors expected to give no audio
+(`EXPECT_EMPTY_RE` in the script: free format, metadata-only and adversarial
+streams, and `ILL2_overalloc2`), and fail any other vector. Anything else that
+does not end in `PASS`, including a crash, a sanitizer report, a timeout or any
+nonzero exit, fails the run, and so does a run in which no vector was
+compared.
 
 ## Diagnostics
 

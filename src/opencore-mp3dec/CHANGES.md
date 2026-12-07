@@ -25,9 +25,9 @@ time step (32 samples per channel), without decoding anything twice:
    steps function keeps upstream's two-steps-per-iteration loop, running one
    step first when the count is odd, so a whole granule compiles to the same
    loop as before. Its cursor runs one 32-entry block above the step it
-   synthesizes, so the loop ends at `&circ_buffer[0]`; upstream's cursor ended
-   at `&circ_buffer[-32]`, a pointer before the array (undefined behavior even
-   though it was never dereferenced).
+   synthesizes, so an 18-step granule's loop ends at `&circ_buffer[0]`;
+   upstream's cursor ended at `&circ_buffer[-32]`, a pointer before the array
+   (undefined behavior even though it was never dereferenced).
 2. `pvmp3_framedecoder()` decodes the frame up to the synthesis filterbank and
    writes no PCM. In each granule, every channel runs reorder, alias reduction
    and the IMDCT; granule 0 also runs its equalizer. Granule 1 (MPEG-1 only) is
@@ -88,14 +88,15 @@ recovery path, plus two fixes in `fillMainDataBuf()`:
    `inputBufferCurrentLength - offset`. Upstream bounds-checks only against
    `BUFSIZE` (8192; 2048 in this fork, see below), which assumes the caller
    supplies a `BUFSIZE`-byte circular buffer. The wrapper instead passes a
-   caller-owned slice or the 1536-byte internal buffer, so `BUFSIZE` overcommits
-   and malformed side-info can drive `offset + temp` past the allocation.
-   Out-of-range data now produces a downstream parse error, reported as
-   `MP3_DECODE_ERROR`. With that clamp in place, and the wrapper never setting
-   `inputBufferCurrentLength` above 1536 (or a single <= 1441-byte frame),
-   `offset + temp < BUFSIZE` always holds, so upstream's branch that treated the
-   *input* buffer as circular (wrapping reads at `BUFSIZE`) was dead and wrong
-   for a flat slice; it is removed, leaving the single linear read.
+   caller-owned slice or the internal buffer (1792 bytes), so `BUFSIZE`
+   overcommits and malformed side-info can drive `offset + temp` past the
+   allocation. Out-of-range data now produces a downstream parse error,
+   reported as `MP3_DECODE_ERROR`. With that clamp in place, and the wrapper
+   never setting `inputBufferCurrentLength` above 1792 (or a single <= 1441-byte
+   Layer III frame), `offset + temp < BUFSIZE` always holds, so upstream's
+   branch that treated the *input* buffer as circular (wrapping reads at
+   `BUFSIZE`) was dead and wrong for a flat slice; it is removed, leaving the
+   single linear read.
 3. The wrap path in `fillMainDataBuf()` (taken when the main-data ring wraps at
    `BUFSIZE`) is two bulk `pv_memcpy` calls, one per side of the wrap. Upstream's
    unrolled two-at-a-time loop pre-read a byte before the loop and re-read one at
@@ -128,8 +129,10 @@ and 4608 is the decoded PCM output size). 2048 is the smallest power of two that
 covers 1952 with ~96 bytes of slack, saving 6 KB per decoder instance. It also
 clears the second `BUFSIZE` floor: pvmp3 reuses `BUFSIZE` as the wrap modulus
 for input-buffer reads, so it must stay strictly greater than
-`MP3_INPUT_BUFFER_SIZE` (1536) for that mask to remain a no-op (the case the
-bound check in `fillMainDataBuf()` handles). 2048 satisfies both constraints and
+`MP3_INPUT_BUFFER_SIZE` (1792 since Layer II support; 1536 before), with room
+for the bit reader's 3-byte prefetch, for that mask to remain a no-op (the case
+the bound check in `fillMainDataBuf()` handles; `mp3_decoder.cpp` asserts
+`MP3_INPUT_BUFFER_SIZE + 4 <= BUFSIZE`). 2048 satisfies both constraints and
 is the floor. The smaller ring only makes `mainDataStream.offset` wrap more
 often, splitting `fillMainDataBuf()`'s single `pv_memcpy` into two at the wrap;
 decoded output is unchanged.
@@ -336,6 +339,89 @@ aliases (`int8`..`uint64`, via `<stdint.h>`) and `OSCL_UNUSED_ARG` directly,
 replacing `#include "oscl_base.h"`. `mp3_mem_funcs.h` expands its `pv_mem*`
 macros to the C library `memset` / `memcpy` / `memmove` / `memcmp` (via
 `<string.h>`), replacing the `oscl_mem*` aliases from `#include "oscl_mem.h"`.
+
+## Added Files
+
+### `pvmp3_layer12.cpp` / `.h`: Layer I and II decoding
+
+Upstream decodes Layer III only and rejects every other layer with
+`UNSUPPORTED_LAYER`. The fork adds MPEG-1 and MPEG-2 (LSF) Layers I and II
+(ISO/IEC 11172-3 and 13818-3), built only with `MICRO_MP3_LAYER12` (Kconfig
+`CONFIG_MICRO_MP3_LAYER12`, off by default). Without it, `pvmp3_layer12.cpp`
+compiles to nothing and `pvmp3_framedecoder()` rejects any layer but III right
+after the header, as upstream did. MPEG 2.5 defines Layer III only, so its Layer I
+and II headers stay unsupported, as do free format (bitrate index 0) and the
+reserved layer.
+
+Neither layer has Huffman coding, a bit reservoir or an MDCT: decoding is bit
+allocation, scalefactors and requantization, then the same polyphase synthesis
+Layer III uses. The new code writes subband samples into `work_buf_int32` in
+the layout the Layer III IMDCT leaves (`[sb * 18 + t]`), so the equalizer and
+the resumable synthesis are shared unchanged:
+
+- A Layer II frame (1152 samples per channel, MPEG-1 and LSF alike) is two
+  18-step blocks, handled exactly like an MPEG-1 Layer III frame's two
+  granules: the first block is equalized into `circ_buffer` during decode, the
+  second waits in `work_buf_int32`.
+- A Layer I frame (384 samples) is one block of 12 steps. The equalizer still
+  fills all 18 step slots; the 12 real steps land in the slots next to the
+  history, and the rest are never read.
+
+Requantization: an n-level code k is the value `(2k - (n - 1)) / n`, times a
+scalefactor `2^(1 - i/3)`. The integer level `2k - (n - 1)` comes from the
+bitstream. The factor scalefactor / n is formed once per subband and
+scalefactor part, from a Q31 mantissa of `2^(-(i % 3)/3)` and a Q32 reciprocal
+of n, and kept as a 31-bit multiplier and a shift. Each sample is then one
+32 x 32 -> 64-bit multiply and a rounding shift into the filterbank's input
+format (1.0 = 2^24). This is a fixed-point approximation, about 1/512 of a PCM
+LSB from exact; the ISO vectors land at 101.5-105.2 dB PSNR with a 1-2 LSB peak
+error. Scalefactor index 63, which the standard leaves undefined, extends the
+series (2^-20, silence).
+
+Codes outside a quantizer's n levels are illegal: an all-ones code, or a
+grouped codeword above `n^3 - 1`, whose third code can reach 12 for the
+9-level class. They are clamped to the top level, so every subband sample stays
+below 2.0 in magnitude. Unclamped, a crafted stream reached 3.56 and overflowed
+int32 in the synthesis DCT, whose worst intermediate has a gain of about 50.7
+over its inputs (overflow from about 2.52 with the worst sign pattern).
+
+A frame is read in place from the input with a bounded bit reader that never
+reads past the frame. The frame must be complete before anything after the
+header, CRC word included, is read. A frame whose fields need more bits than
+it holds (over-allocation), or a Layer I frame with the forbidden allocation
+15, is dropped: `SIDE_INFO_ERROR` (reported as `MP3_DECODE_ERROR`), nothing
+output, and the filterbank history cleared. When `crcEnabled` is set, a CRC
+mismatch (Layer I: header and bit allocation; Layer II: header, bit allocation
+and scalefactor selection) silences the frame and clears the history, as the
+Layer III path does. Ancillary data, and any MPEG-2 multichannel extension in
+it, is skipped, so a multichannel Layer II stream decodes as its
+backward-compatible stereo mix.
+
+### Layer I and II support in existing files
+
+`pvmp3_framedecoder.cpp`, `pvmp3_poly_phase_synthesis.cpp` / `.h`,
+`s_tmp3dec_file.h`:
+
+- `pvmp3_framedecoder()` rejects unsupported layers right after the header
+  (layers 1-3 are decoded; MPEG 2.5: layer 3 only), so upstream's final
+  `UNSUPPORTED_LAYER` branch is removed. For a Layer I or II frame it returns
+  `UNSUPPORTED_FREE_BITRATE` (free format) or `NO_ENOUGH_MAIN_DATA_ERROR`
+  (frame incomplete) before reading the CRC word, dispatches to
+  `pvmp3_decode_layer1()` / `pvmp3_decode_layer2()`, and reports the layer's
+  bitrate table. `outputFrameSize` is `blocks * 32 * blockSteps` per channel.
+  The pending output is described by a new `synthBlockSteps` (18, or 12 for
+  Layer I) alongside `synthGranulesLeft` (now counting blocks);
+  `pvmp3_resetDecoder()` sets it to 18.
+- Layer I and II frames leave the Layer III bit reservoir and IMDCT overlap
+  untouched. In a stream that switches from Layer III to Layer I or II and
+  back, the first Layer III frame continues from that state, as across any
+  Layer III splice; memory safety does not depend on it.
+- `pvmp3_synthesize()` uses `synthBlockSteps` in place of the constant
+  `FILTERBANK_BANDS`.
+- `pvmp3_poly_phase_synthesis_finish()` takes the block's step count and keeps
+  the 480 values above its last step as history (`memmove` from
+  `&circ_buffer[576 - 32 * blockSteps]`). For 18 steps that is upstream's
+  `&circ_buffer[0]`, so Layer III output is byte-identical.
 
 ## Removed Files
 

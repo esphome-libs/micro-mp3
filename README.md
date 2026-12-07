@@ -3,7 +3,7 @@
 [![CI](https://github.com/esphome-libs/micro-mp3/actions/workflows/ci.yml/badge.svg)](https://github.com/esphome-libs/micro-mp3/actions/workflows/ci.yml)
 [![Component Registry](https://components.espressif.com/components/esphome/micro-mp3/badge.svg)](https://components.espressif.com/components/esphome/micro-mp3)
 
-Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from OpenCore with frame synchronization, PSRAM-aware allocation, and lazy initialization. Supports MPEG 1, 2, and 2.5 Layer III.
+Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from OpenCore with frame synchronization, PSRAM-aware allocation, and lazy initialization. Supports MPEG 1, 2, and 2.5 Layer III, and optionally MPEG 1 and 2 Layers I and II.
 
 [![A project from the Open Home Foundation](https://www.openhomefoundation.org/badges/ohf-project.png)](https://www.openhomefoundation.org/)
 
@@ -13,9 +13,10 @@ Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from Open
 - **Small output buffers**: Any output buffer of at least 32 frames (128 bytes for 16-bit stereo) works. A larger MP3 frame is output across several calls, resuming the synthesis filterbank where it stopped, so nothing is decoded twice.
 - **MP3 frame synchronization**: Built-in frame header parsing handles sync-word detection and frame-boundary alignment. No external demuxer needed.
 - **Metadata tag skipping**: Automatically detects and skips ID3v2 tags (leading or between chained tracks) and trailing ID3v1/APE tags, even when they span chunk boundaries.
-- **Gapless trimming**: Automatically removes encoder delay and end padding from files with a Xing/Info/LAME header, so output length matches the source audio.
+- **Gapless trimming**: Automatically removes encoder delay and end padding from Layer III files with a Xing/Info/LAME header, so output length matches the source audio.
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback.
 - **MPEG version support**: MPEG 1 (44.1/48/32kHz), MPEG 2 (22.05/24/16kHz), and MPEG 2.5 (11.025/12/8kHz) Layer III
+- **Optional Layer I and II**: MPEG 1 and MPEG 2 Layer I (`.mp1`) and Layer II (`.mp2`, as in DAB and DVB broadcast audio), off by default (see [Layer I and II](#layer-i-and-ii))
 - **VBR compatible**: Bitrate reported per-frame from decoded header data
 - **Probe on first frame**: Stream format (sample rate, channel count, bitrate) determined automatically from the first decoded frame before any PCM is written to the caller's buffer
 - **Built-in equalizer**: 7 preset EQ modes (flat, bass boost, rock, pop, jazz, classical, talk) applied in the frequency domain. Switchable per-frame.
@@ -87,7 +88,7 @@ mkdir build && cd build && cmake .. && make
 
 `--output-frames <n>` (32 to 1152) decodes into a buffer of that many frames, so a larger MP3 frame is output across several calls, and `--chunk-size <bytes>` sets how many input bytes are fed per chunk (default 4096).
 
-A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO_CHANGED` (a mid-stream sample rate or channel count change). It prints a warning, keeps the audio decoded before the change in a valid WAV file, and exits with status 0; the rest of the input is not converted. A change before any audio is written (for example when the first header found was not the real stream's) instead restarts the WAV file in the new format.
+A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO_CHANGED` that changes the sample rate or channel count. A change of MPEG layer alone (a Layer III stream followed by a Layer II one, say) keeps the WAV format, so conversion continues. It prints a warning, keeps the audio decoded before the change in a valid WAV file, and exits with status 0; the rest of the input is not converted. A change before any audio is written (for example when the first header found was not the real stream's) instead restarts the WAV file in the new format.
 
 ## API Reference
 
@@ -104,7 +105,8 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `get_bytes_per_sample()` | Always 2 |
 | `get_bitrate()` | Bitrate in kbps (e.g., 128); may vary frame-to-frame for VBR |
 | `get_version()` | MPEG version: `MP3_MPEG1`, `MP3_MPEG2`, or `MP3_MPEG2_5` |
-| `get_samples_per_frame()` | PCM samples per channel per frame (1152 for MPEG1, 576 for MPEG2/2.5; 0 until first decode) |
+| `get_layer()` | MPEG audio layer: 1, 2, or 3 (always 3 unless built with Layer I and II; 0 until first decode) |
+| `get_samples_per_frame()` | PCM samples per channel per frame (1152 for Layer II and MPEG1 Layer III, 576 for MPEG2/2.5 Layer III, 384 for Layer I; 0 until first decode) |
 | `get_min_output_buffer_bytes()` | Always `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608), the recommended size, which takes a whole MP3 frame per call. Despite the name, not the minimum (32 frames) |
 | `get_pending_samples()` | Decoded samples per channel not yet output (the unit of `samples_decoded`); nonzero only with a buffer smaller than an MP3 frame |
 | `set_equalizer(eq)` | Set equalizer preset; takes effect on next `decode()` call |
@@ -123,7 +125,7 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `MP3_ALLOCATION_FAILED` | -2 | Memory allocation failed |
 | `MP3_OUTPUT_BUFFER_TOO_SMALL` | -3 | Output buffer holds fewer than 32 frames (recoverable; enlarge it and call again, the frame and any pending output are retained). Any buffer of 128 bytes or more suffices |
 | `MP3_DECODE_ERROR` | -4 | Corrupt/invalid frame (recoverable; advance by `bytes_consumed`) |
-| `MP3_STREAM_INFO_CHANGED` | -5 | Sample rate, channels, or MPEG version changed mid-stream (recoverable; no PCM). Re-read the accessors, reconfigure, and call again |
+| `MP3_STREAM_INFO_CHANGED` | -5 | Sample rate, channels, MPEG version, or layer changed mid-stream (recoverable; no PCM). Re-read the accessors, reconfigure, and call again |
 
 Use `result < 0` to check for any error. Use `result >= 0` for non-error (success or informational). `MP3_DECODE_ERROR`, `MP3_STREAM_INFO_CHANGED`, and `MP3_OUTPUT_BUFFER_TOO_SMALL` are negative but recoverable. Handle them before a generic `result < 0` bail.
 
@@ -131,10 +133,10 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 
 | Constant | Value | Description |
 | -------- | ----- | ----------- |
-| `MP3_MAX_SAMPLES_PER_FRAME` | 1152 | Max PCM samples per channel per frame (MPEG1) |
+| `MP3_MAX_SAMPLES_PER_FRAME` | 1152 | Max PCM samples per channel per frame (Layer II, MPEG1 Layer III) |
 | `MP3_MAX_OUTPUT_CHANNELS` | 2 | Max output channels |
 | `MP3_MIN_OUTPUT_BUFFER_BYTES` | 4608 | Recommended output buffer size (1152 x 2ch x 2 bytes): takes a whole MP3 frame of any stream per call. Despite the name, not the minimum, which is 32 frames |
-| `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size |
+| `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size; holds the largest frame (1441 bytes). 1792 when built with Layer I and II, for MPEG1 Layer II's 1729-byte frames |
 
 ### Small Output Buffers
 
@@ -215,6 +217,18 @@ Decoder state memory can be configured with four placement options. The three PS
 
 The default is `CONFIG_MICRO_MP3_PREFER_PSRAM` when `SPIRAM` is enabled and `CONFIG_MICRO_MP3_INTERNAL_ONLY` otherwise. Prefer PSRAM conserves internal RAM at a slight performance cost; prefer internal RAM for better decode throughput when RAM is plentiful.
 
+### Layer I and II
+
+| Option | Description |
+| ------ | ----------- |
+| `CONFIG_MICRO_MP3_LAYER12` | Also decode MPEG 1 and MPEG 2 Layer I and Layer II (off by default) |
+
+MP3 is Layer III. Layer I (`.mp1`) and Layer II (`.mp2`, used in DAB and DVB broadcast audio) are rarely needed, so their decoding is compiled out unless `CONFIG_MICRO_MP3_LAYER12` is set; host builds use the CMake option `-DMICRO_MP3_LAYER12=ON`. It adds about 8.5 KB of flash on the ESP32-S3 and 256 bytes of RAM (`MP3_INPUT_BUFFER_SIZE` grows from 1536 to 1792 bytes). Off, Layer I and II frames are skipped like any other non-MP3 data, and the decoder behaves as a Layer III-only build.
+
+With it on, the layer is detected from each frame header, so `.mp1`, `.mp2` and `.mp3` streams need no configuration, and `get_layer()` reports it. A change of layer mid-stream is reported as `MP3_STREAM_INFO_CHANGED`. Multichannel MPEG-2 Layer II streams decode as their backward-compatible stereo mix. Gapless trimming applies to Layer III only (Layer I and II streams carry no Xing/LAME data).
+
+Layers I and II make more byte patterns valid frame headers, so junk in a Layer III stream (joining a radio stream mid-frame, dropped bytes) could lock onto a false Layer I or II header. To prevent that, a header that would start a Layer I or II stream, or switch the stream's layer, is accepted only when the 4 bytes after its frame are a matching header or a tag. The one exception is a stream's first frame when a call with no input finds that whole frame buffered, so a one-frame file decodes. Layer III streams decode exactly as in a Layer III-only build.
+
 ## Performance
 
 Decoding 48 kHz stereo MP3, single stream (128 kbps clip):
@@ -243,20 +257,22 @@ Each stream decodes on a single thread. Running a second stream on the other cor
 | Allocation | Size | Notes |
 | ---------- | ---- | ----- |
 | Decoder state | ~21.3KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default |
-| Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes) |
+| Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II) |
 | PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) recommended, down to 128 bytes for stereo (see [Small Output Buffers](#small-output-buffers)) |
 
 Total internal allocation: ~22.8KB (decoder state + input buffer). The PCM output buffer is caller-owned.
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, ID3v2 tag skipping, gapless (Xing/LAME) trimming, and output buffers smaller than an MP3 frame, which must give byte-identical output.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, ID3v2 tag skipping, gapless (Xing/LAME) trimming, Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and a mid-stream layer change, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests
 cmake -DENABLE_SANITIZERS=ON -B build && cmake --build build
 (cd build && ctest --output-on-failure)
 ```
+
+The test, conformance, fuzz and `mp3_to_wav` builds turn on Layer I and II decoding (`MICRO_MP3_LAYER12`) so it is exercised; configure the tests with `-DMICRO_MP3_LAYER12=OFF` to test the default build, where Layer I and II streams must be rejected. CI runs both.
 
 Fixtures are checked into `tests/data/`; regenerate them with `tests/generate_test_data.sh` (needs ffmpeg with libmp3lame). The host tool can also be run directly under AddressSanitizer and UBSan:
 
@@ -266,7 +282,7 @@ cmake -DENABLE_SANITIZERS=ON -B build && cmake --build build
 ./build/mp3_to_wav input.mp3 output.wav
 ```
 
-Add `-DENABLE_WERROR=ON` to either cmake command to treat warnings as errors (off by default). A libFuzzer harness lives in [tests/fuzz/](tests/fuzz/) for fuzzing the streaming decoder; see its README for build and run instructions. An ISO conformance gate lives in [tests/conformance/](tests/conformance/), decoding the ISO/IEC 11172-4 and 13818-4 Layer III vectors and comparing PCM against the reference output shipped with each vector at a full-accuracy PSNR and peak threshold; its `--partial` mode decodes every vector with small output buffers under the sanitizers and requires byte-identical output. See its README for the accuracy criteria and how to run it.
+Add `-DENABLE_WERROR=ON` to either cmake command to treat warnings as errors (off by default). A libFuzzer harness lives in [tests/fuzz/](tests/fuzz/) for fuzzing the streaming decoder; see its README for build and run instructions. An ISO conformance gate lives in [tests/conformance/](tests/conformance/), decoding the ISO/IEC 11172-4 and 13818-4 Layer I, II and III vectors and comparing PCM against the reference output shipped with each vector at a full-accuracy PSNR and peak threshold; its `--partial` mode decodes every vector with small output buffers under the sanitizers and requires byte-identical output. See its README for the accuracy criteria and how to run it.
 
 ## License
 

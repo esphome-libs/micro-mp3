@@ -20,8 +20,9 @@ bare seed loses ~65 bytes off its end while the rest decodes as-is.
 - One cfg byte (the very last byte): bit 0 replays the whole payload across a
   `reset()`; bit 1 doubles the output buffer (still valid); bit 2 periodically
   probes the undersized-output guard. Bit 3 selects partial output: bits 4-7
-  then pick an output buffer of 32 to 542 frames, smaller than an MP3 frame of
-  any MPEG version, so each frame is output across several calls. A mid-stream
+  then pick an output buffer of 32 to 542 frames, smaller than any Layer II or
+  III frame (and than a 384-sample Layer I frame, below 384 frames), so each
+  frame is output across several calls. A mid-stream
   format change is followed, so draining before `MP3_STREAM_INFO_CHANGED` is
   exercised too.
 - A run of up to 64 chunk-control bytes (cycled). Each byte drives two knobs from
@@ -107,7 +108,10 @@ cp seeds_mp3/* corpus_mp3/
 `generate_seeds.sh` spans MPEG1/2/2.5, mono/stereo/joint-stereo, CBR/VBR,
 Xing/Info/none, with/without ID3v2, a range of bitrates and sample rates, and
 several content shapes (tone/sweep/noise/silence/impulse/DC) plus very short
-clips. Each generated seed gets a config tail appended (see "Decoder
+clips, and Layer II streams (ffmpeg's mp2 encoder: MPEG1 and LSF, mono and
+stereo, up to 384 kbps). No common encoder writes Layer I, so Layer I seeds are
+copied from the ISO conformance vectors when `tests/conformance` has fetched
+them. Each generated seed gets a config tail appended (see "Decoder
 configuration coverage" above): because the harness consumes its cfg/control
 bytes from the back of the input, a bare `.mp3` would lose its tail to those
 reads. The tail is a neutral chunk-control region plus one cfg byte, so the whole

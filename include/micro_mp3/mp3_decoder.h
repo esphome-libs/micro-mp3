@@ -66,17 +66,17 @@ enum Mp3Result : int8_t {
     MP3_ALLOCATION_FAILED = -2,        // Memory allocation failed
     MP3_OUTPUT_BUFFER_TOO_SMALL = -3,  // Output buffer holds fewer than 32 frames
     MP3_DECODE_ERROR = -4,             // MP3 decode failed (corrupted/invalid frame); recoverable
-    MP3_STREAM_INFO_CHANGED = -5       // Stream format (sample rate, channels, or MPEG version)
-                                       // changed mid-stream
+    MP3_STREAM_INFO_CHANGED = -5       // Stream format (sample rate, channels, MPEG version,
+                                       // or layer) changed mid-stream
 };
 
 /// @brief MPEG version identifiers
 ///
 /// Values match the OpenCore internal representation.
 enum Mp3Version : uint8_t {
-    MP3_MPEG1 = 0,    // MPEG 1 (1152 samples per channel per frame)
-    MP3_MPEG2 = 1,    // MPEG 2 (576 samples per channel per frame)
-    MP3_MPEG2_5 = 2,  // MPEG 2.5 (576 samples per channel per frame)
+    MP3_MPEG1 = 0,    // MPEG 1 (Layer III: 1152 samples per channel per frame)
+    MP3_MPEG2 = 1,    // MPEG 2 (Layer III: 576 samples per channel per frame)
+    MP3_MPEG2_5 = 2,  // MPEG 2.5 (Layer III only: 576 samples per channel per frame)
 };
 
 /// @brief Equalizer presets for Mp3Decoder
@@ -98,7 +98,8 @@ enum Mp3Equalizer : uint8_t {
     MP3_EQ_TALK = 6,        // Talk/speech preset (mid emphasis, high cut)
 };
 
-/// Maximum PCM samples per channel per frame (1152 for MPEG1, 576 for MPEG2/2.5)
+/// Maximum PCM samples per channel per frame (1152 for Layer II and MPEG1 Layer
+/// III, 576 for MPEG2/2.5 Layer III, 384 for Layer I)
 static constexpr size_t MP3_MAX_SAMPLES_PER_FRAME = 1152;
 
 /// Maximum number of output channels
@@ -112,12 +113,18 @@ static constexpr size_t MP3_MAX_OUTPUT_CHANNELS = 2;
 static constexpr size_t MP3_MIN_OUTPUT_BUFFER_BYTES =
     MP3_MAX_SAMPLES_PER_FRAME * MP3_MAX_OUTPUT_CHANNELS * sizeof(int16_t);  // 4608
 
-/// Internal input buffer size, large enough for the maximum Layer III frame.
-/// Worst case is 1441 bytes, from the highest bitrate and lowest sample rate:
+/// Internal input buffer size, large enough for the maximum frame. Layer III
+/// peaks at 1441 bytes, from the highest bitrate at the lowest sample rate:
 ///   MPEG1:   144 * 320kbps / 32kHz  + 1 = 1441  (32kHz is the lowest MPEG1 rate)
 ///   MPEG2.5:  72 * 160kbps /  8kHz  + 1 = 1441  ( 8kHz is the lowest MPEG2.5 rate)
+/// With Layer I and II decoding built in (MICRO_MP3_LAYER12), Layer II peaks
+/// higher: MPEG1 144 * 384kbps / 32kHz + 1 = 1729.
 /// Free-format frames (bitrate_index == 0) are not supported and rejected during header parsing.
+#ifdef MICRO_MP3_LAYER12
+static constexpr size_t MP3_INPUT_BUFFER_SIZE = 1792;
+#else
 static constexpr size_t MP3_INPUT_BUFFER_SIZE = 1536;
+#endif
 
 /// @brief Parsed MP3 frame header information
 struct Mp3FrameInfo {
@@ -126,6 +133,7 @@ struct Mp3FrameInfo {
     uint32_t bitrate_kbps;  // Bitrate in kbps
     uint8_t channels;       // 1 = mono, 2 = stereo
     Mp3Version version;     // MPEG version
+    uint8_t layer;          // MPEG audio layer: 1, 2, or 3
 };
 
 /**
@@ -136,7 +144,8 @@ struct Mp3FrameInfo {
  * - MP3 frame header parsing and synchronization
  * - Streaming decode with user-managed buffers
  * - Internal input buffering for frame accumulation
- * - MPEG1, MPEG2, and MPEG2.5 Layer III
+ * - MPEG1, MPEG2, and MPEG2.5 Layer III; MPEG1 and MPEG2 Layers I and II when
+ *   built with MICRO_MP3_LAYER12 (Kconfig CONFIG_MICRO_MP3_LAYER12)
  * - Gapless trimming (Xing/Info/LAME encoder delay and end padding)
  * - Metadata tag skipping: ID3v2 (leading or between chained tracks),
  *   plus trailing ID3v1 "TAG" and APE "APETAGEX" tags
@@ -167,9 +176,10 @@ struct Mp3FrameInfo {
  *      retained). Cannot occur when output_size >= 128 bytes.
  *    - MP3_DECODE_ERROR (-4): recoverable (bad frame skipped, advance and retry).
  *    - MP3_STREAM_INFO_CHANGED (-5): recoverable; the sample rate, channel count,
- *      or MPEG version changed mid-stream (no audio decoded). Re-read
- *      get_sample_rate() / get_channels() / get_version(), reconfigure your
- *      pipeline, then call decode() again to decode the new-format frame.
+ *      MPEG version, or layer changed mid-stream (no audio decoded). Re-read
+ *      get_sample_rate() / get_channels() / get_version() / get_layer(),
+ *      reconfigure your pipeline, then call decode() again to decode the
+ *      new-format frame. A layer change alone keeps the PCM format.
  *    - Other negative codes: fatal (allocation failure, invalid input, etc.).
  * 4. Check samples_decoded to see if you got audio samples
  * 5. Advance input pointer by bytes_consumed (always set, even on error)
@@ -402,7 +412,8 @@ public:
 
     /// @brief Get the number of PCM samples per channel per frame
     ///
-    /// MPEG1 produces 1152 samples per channel, MPEG2/2.5 produce 576.
+    /// Layer II and MPEG1 Layer III produce 1152 samples per channel, MPEG2/2.5
+    /// Layer III produce 576, Layer I produces 384.
     ///
     /// @return Samples per channel per frame (0 if not yet decoded)
     size_t get_samples_per_frame() const;
@@ -412,6 +423,13 @@ public:
     ///         Returns MP3_MPEG1 if not yet decoded.
     Mp3Version get_version() const {
         return this->version_;
+    }
+
+    /// @brief Get the MPEG audio layer of the decoded stream
+    /// @return 1, 2, or 3 (Layer I, II, or III; always 3 without
+    ///         MICRO_MP3_LAYER12). Returns 0 if not yet decoded.
+    uint8_t get_layer() const {
+        return this->layer_;
     }
 
     // ========================================
@@ -482,7 +500,9 @@ private:
     /// @brief Parse an MP3 frame header for length and stream properties
     ///
     /// Extracts version, layer, bitrate, sample rate, channel count, and padding
-    /// from the 4-byte MP3 header. Validates sync word and Layer III.
+    /// from the 4-byte MP3 header. Validates the sync word and the layer
+    /// (Layer III in any MPEG version; Layers I and II in MPEG1 and MPEG2 when
+    /// built with MICRO_MP3_LAYER12).
     /// Calculates frame size using standard formulas.
     ///
     /// @param data Pointer to potential MP3 frame header
@@ -551,10 +571,45 @@ private:
     /// @return true if the frame was a Xing/Info header frame (skip it)
     bool record_vbr_header_frame(const uint8_t* frame, size_t frame_len);
 
-    /// @brief Detect a mid-stream sample rate, channel count, or version change
+    /// @brief Whether a frame header must be confirmed by the header after it
+    ///
+    /// Junk bytes look like a valid header now and then. A Layer III stream has
+    /// always accepted such headers unconfirmed, and still does. A header that
+    /// would start a Layer I or II stream, or switch the stream's layer, is
+    /// accepted only once the 4 bytes after its frame confirm it (see
+    /// confirms_frame()). The one exception is a stream's first header when a
+    /// call with no input finds its whole frame buffered (a one-frame file); a
+    /// layer switch is never taken unconfirmed. Always false without
+    /// MICRO_MP3_LAYER12. Without this, junk in a
+    /// Layer III stream (joining a radio stream mid-frame, dropped bytes) locks
+    /// onto a false Layer I/II header far more often than onto a false Layer
+    /// III one, since Layers I and II widen the set of valid headers.
+    ///
+    /// @param info A validly parsed header (frame_length > 0)
+    /// @return true if the header needs confirmation before it is used
+    bool needs_confirmation(const Mp3FrameInfo& info) const;
+
+    /// @brief Check that the 4 bytes after a frame confirm its header
+    ///
+    /// They confirm it when they are a header of the same layer, MPEG version
+    /// and sample rate, or the start of an ID3v1, ID3v2 or APE tag (a tag may
+    /// follow a stream's last frame).
+    ///
+    /// @param next The 4 bytes right after the frame
+    /// @param info The header being confirmed
+    /// @return true if the header is confirmed
+    static bool confirms_frame(const uint8_t* next, const Mp3FrameInfo& info);
+
+    /// @brief Drop the internal buffer's first byte and resync on the next sync candidate
+    ///
+    /// Shifts the buffer so it starts at the next sync-word candidate after byte
+    /// 0, or empties it if there is none.
+    void resync_buffer();
+
+    /// @brief Detect a mid-stream sample rate, channel count, version, or layer change
     ///
     /// Compares a parsed frame header against the established stream format. On a
-    /// change, updates the stored sample rate / channel count / version (so the
+    /// change, updates the stored sample rate / channel count / version / layer (so the
     /// accessors report the new values), discards the prior stream's gapless trim
     /// state, re-arms Xing/Info detection for the new stream, and returns true,
     /// letting decode() surface MP3_STREAM_INFO_CHANGED before the frame is
@@ -632,6 +687,7 @@ private:
     bool probe_done_{false};          // True after first frame header parsed (probe complete)
     bool vbr_header_checked_{false};  // Set once the first frame was checked for a Xing/Info header
     Mp3Version version_{MP3_MPEG1};
+    uint8_t layer_{0};
 };
 
 }  // namespace micro_mp3

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetch the minimp3 ISO conformance vectors (never committed here), build the
-# comparison harness, and decode every standard Layer III vector, comparing PCM
-# against the reference. Prototype: see conformance.cpp for the metric details.
+# comparison harness, and decode every standard Layer I, II and III vector,
+# comparing PCM against the reference. Prototype: see conformance.cpp for the metric details.
 #
 # Vectors are pulled from lieff/minimp3 via a sparse checkout of just the
 # vectors/ directory into ./vectors (gitignored), pinned to a fixed commit
@@ -64,14 +64,21 @@ if [ "$MODE" = "partial" ]; then
     fi
 
     # Only a clean decoder rejection (REJECTED) or a stream with no audio (EMPTY)
-    # is skipped. A crash, a sanitizer report, a timeout or any other nonzero
-    # exit fails the vector, whatever it printed.
+    # is skipped, and only for the vectors listed here, which are expected to
+    # give no audio: free format (rejected by design), metadata-only and
+    # adversarial streams, and a lone Layer II frame followed by junk (a Layer
+    # I/II frame must be confirmed by the next header). Any other vector that
+    # comes out EMPTY or REJECTED fails, so a decoder that stops producing audio
+    # for a whole layer cannot pass. A crash, a sanitizer report, a timeout or
+    # any other nonzero exit fails the vector, whatever it printed.
+    EXPECT_EMPTY_RE='fl1_fl2_ff|free_format|id3v2-only|sideinfo-size|nonstandard-small|vbrtag-(corrupted|empty|noframes|only|oob-read)|ILL2_overalloc2'
     fail=0
     passed=0
     skipped=0
     echo
     printf '%-44s %s\n' "VECTOR" "RESULT"
-    for b in "$VECTORS_DIR"/l3-*.bit "$VECTORS_DIR"/M2L3_*.bit "$VECTORS_DIR"/ILL2_layer3.bit; do
+    for b in "$VECTORS_DIR"/l1-*.bit "$VECTORS_DIR"/l2-*.bit "$VECTORS_DIR"/l3-*.bit "$VECTORS_DIR"/M2L3_*.bit \
+         "$VECTORS_DIR"/ILL2_*.bit "$VECTORS_DIR"/ILL4_*.bit; do
         [ -e "$b" ] || continue
         name="$(basename "$b")"
         status=0
@@ -84,7 +91,14 @@ if [ "$MODE" = "partial" ]; then
         fi
         case "$line" in
             *" | PASS") passed=$((passed + 1)) ;;
-            *" | EMPTY" | *" | REJECTED") skipped=$((skipped + 1)) ;;
+            *" | EMPTY" | *" | REJECTED")
+                if echo "$name" | grep -qE "$EXPECT_EMPTY_RE"; then
+                    skipped=$((skipped + 1))
+                else
+                    echo "$name: no audio, but audio was expected | FAIL"
+                    fail=1
+                fi
+                ;;
             *)
                 echo "$name: unexpected output | FAIL"
                 fail=1
@@ -102,7 +116,7 @@ if [ "$MODE" = "partial" ]; then
         echo "RESULT: partial-output check FAILED"
         exit 1
     fi
-    echo "RESULT: all ${passed} compared Layer III vectors byte-identical with small output buffers (${skipped} skipped: no audio or rejected)"
+    echo "RESULT: all ${passed} compared Layer I/II/III vectors byte-identical with small output buffers (${skipped} skipped: no audio or rejected)"
     exit 0
 fi
 
@@ -119,14 +133,27 @@ cmake --build build -j"$JOBS" >/dev/null
 #   - a peak bound: max |diff| <= 2^-14 of full scale = 2 LSB at 16-bit. Enforced
 #     via --max-diff so a vector must satisfy BOTH bounds to pass.
 # OpenCore is fixed-point yet meets both: standard Layer III vectors land at
-# ~101-102 dB with max_diff 1-2.
+# ~101-102 dB with max_diff 1-2, Layer I and II vectors at ~101.5-105.2 dB with
+# max_diff 1-2.
 MIN_PSNR="${MIN_PSNR:-96}"
 MAX_DIFF="${MAX_DIFF:-2}"
 
 # Vectors excluded from the accuracy gate, with the reason:
 #   *sideinfo*          -- intentionally malformed (robustness, not accuracy)
 #   l3-he_free          -- free-format, rejected by design (NODATA)
+#   l2-nonstandard-free_format, l2-nonstandard-fl1_fl2_ff
+#                       -- free format (Layer II and Layer I), rejected by
+#                          design (NODATA)
 #   *vbrtag-oob-read    -- adversarial OOB regression vector (NODATA)
+#
+# ILL2_overalloc2 has an empty reference (a lone Layer II frame followed by junk
+# bytes, which minimp3 will not sync on) and is skipped by the empty-reference
+# check below. micro_mp3 gives no audio for it either: a Layer I/II header must
+# be confirmed by the next frame's header, and junk follows this one.
+#
+# l2-nonstandard-test32-size is NOT excluded: one frame's bit allocation claims
+# more bits than the frame holds. The decoder drops that frame as corrupt
+# (MP3_DECODE_ERROR) and restarts the filterbank, as the reference decoder does.
 #
 # l3-he_mode (mid-stream mono<->stereo) is NOT excluded: the harness honors the
 # decoder's MP3_STREAM_INFO_CHANGED signal and keeps decoding, emitting each
@@ -139,13 +166,14 @@ MAX_DIFF="${MAX_DIFF:-2}"
 # harness aligns via its +/-2-frame search (101.7 dB at off=+2 frames). The
 # LAME-tagged twin of the same audio aligns at offset 0 once gapless trimming
 # removes those frames.
-EXCLUDE_RE='sideinfo|he_free|vbrtag-oob-read'
+EXCLUDE_RE='sideinfo|he_free|free_format|fl1_fl2_ff|vbrtag-oob-read'
 
 fail=0
 gated=0
 echo
 printf '%-44s %s\n' "VECTOR" "RESULT"
-for b in "$VECTORS_DIR"/l3-*.bit "$VECTORS_DIR"/M2L3_*.bit "$VECTORS_DIR"/ILL2_layer3.bit; do
+for b in "$VECTORS_DIR"/l1-*.bit "$VECTORS_DIR"/l2-*.bit "$VECTORS_DIR"/l3-*.bit "$VECTORS_DIR"/M2L3_*.bit \
+         "$VECTORS_DIR"/ILL2_*.bit "$VECTORS_DIR"/ILL4_*.bit; do
     [ -e "$b" ] || continue
     p="${b%.bit}.pcm"
     [ -s "$p" ] || continue
@@ -156,8 +184,11 @@ for b in "$VECTORS_DIR"/l3-*.bit "$VECTORS_DIR"/M2L3_*.bit "$VECTORS_DIR"/ILL2_l
         continue  # known-divergent / out-of-scope; not gated
     fi
     gated=$((gated + 1))
+    # NODATA (the decode covers less than half the reference) fails a gated
+    # vector too: a decoder that stops producing audio must not pass
     case "$line" in
-        *" | FAIL") fail=1 ;;
+        *" | PASS") ;;
+        *) fail=1 ;;
     esac
 done
 
@@ -169,7 +200,7 @@ if [ "$gated" -eq 0 ]; then
     exit 1
 fi
 if [ "$fail" -ne 0 ]; then
-    echo "RESULT: conformance gate FAILED (>=1 gated vector below ${MIN_PSNR} dB or over ${MAX_DIFF} LSB peak)"
+    echo "RESULT: conformance gate FAILED (>=1 gated vector below ${MIN_PSNR} dB, over ${MAX_DIFF} LSB peak, or without enough decoded audio)"
     exit 1
 fi
-echo "RESULT: all ${gated} gated Layer III vectors >= ${MIN_PSNR} dB PSNR and <= ${MAX_DIFF} LSB peak"
+echo "RESULT: all ${gated} gated Layer I/II/III vectors >= ${MIN_PSNR} dB PSNR and <= ${MAX_DIFF} LSB peak"

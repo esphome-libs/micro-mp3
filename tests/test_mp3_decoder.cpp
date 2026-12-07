@@ -104,16 +104,24 @@ struct Fixture {
     uint32_t bitrate;       // kbps from the first frame header, 0 = don't check
     size_t orig_samples;    // per-channel sample count of the source tone
     bool has_xing;          // true if a Xing/Info gapless header frame is present
+    uint8_t layer;          // MPEG audio layer
 };
 
 static const Fixture FIXTURES[] = {
-    {"sine_stereo_44100.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 88200, true},
-    {"sine_mono_44100.mp3", 44100, 1, micro_mp3::MP3_MPEG1, 128, 66150, true},
-    {"sine_stereo_22050.mp3", 22050, 2, micro_mp3::MP3_MPEG2, 96, 33075, true},
-    {"sine_mono_8000.mp3", 8000, 1, micro_mp3::MP3_MPEG2_5, 32, 12000, true},
-    {"sine_mono_24000_8kbps.mp3", 24000, 1, micro_mp3::MP3_MPEG2, 0, 36000, true},
-    {"sine_stereo_44100_vbr.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 0, 88200, true},
-    {"sine_stereo_44100_noxing.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 0, false},
+    {"sine_stereo_44100.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 88200, true, 3},
+    {"sine_mono_44100.mp3", 44100, 1, micro_mp3::MP3_MPEG1, 128, 66150, true, 3},
+    {"sine_stereo_22050.mp3", 22050, 2, micro_mp3::MP3_MPEG2, 96, 33075, true, 3},
+    {"sine_mono_8000.mp3", 8000, 1, micro_mp3::MP3_MPEG2_5, 32, 12000, true, 3},
+    {"sine_mono_24000_8kbps.mp3", 24000, 1, micro_mp3::MP3_MPEG2, 0, 36000, true, 3},
+    {"sine_stereo_44100_vbr.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 0, 88200, true, 3},
+    {"sine_stereo_44100_noxing.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 0, false, 3},
+#ifdef MICRO_MP3_LAYER12
+    // Layer II: MPEG1 stereo, and MPEG2 LSF mono (ffmpeg writes no CRC)
+    {"sine_stereo_44100_l2.mp2", 44100, 2, micro_mp3::MP3_MPEG1, 192, 0, false, 2},
+    {"sine_mono_24000_l2.mp2", 24000, 1, micro_mp3::MP3_MPEG2, 48, 0, false, 2},
+    // Layer II at 32 kbps per channel: allocation table B.2c (8 subbands)
+    {"sine_stereo_44100_l2_64k.mp2", 44100, 2, micro_mp3::MP3_MPEG1, 64, 0, false, 2},
+#endif
 };
 
 // ============================================================================
@@ -236,6 +244,320 @@ static double goertzel_power(const int16_t* x, size_t n, size_t stride, size_t o
     return power / static_cast<double>(n);
 }
 
+
+// ============================================================================
+// Synthetic Layer I and II streams
+//
+// No common encoder writes Layer I, and ffmpeg's mp2 encoder writes neither
+// CRC-protected nor joint stereo Layer II, so these tests build frames
+// directly. A subband sample sequence +A, 0, -A, 0, ... (a quarter of the
+// subband sample rate) comes out of the synthesis filterbank as a tone at the
+// center of the subband, (sb + 0.5) * rate / 64 Hz. Each stream carries:
+//
+// Mono: a tone in subband 1.
+// Stereo: joint stereo with bound 4. Left has a tone in subband 1, right in
+// subband 2, both coded per channel. Subband 5 is above the bound, so its
+// samples are shared, but each channel scales them by its own scalefactor:
+// loud on the right, near silent on the left.
+//
+// Layer I: MPEG1 at 44.1 kHz, 128 kbps (136-byte frames), or MPEG2 LSF at
+// 24 kHz, 64 kbps (128-byte frames). Layer II: MPEG1 at 48 kHz, 192 kbps
+// (576-byte frames, allocation table B.2a). No padding; CRC optional.
+// ============================================================================
+
+struct SynthFormat {
+    // Read only by the Layer I/II tests (built with MICRO_MP3_LAYER12)
+    // cppcheck-suppress unusedStructMember
+    uint32_t rate;
+    size_t frame_bytes;
+};
+static constexpr SynthFormat L1_MPEG1 = {44100, 136};  // 12 * 128000 / 44100 = 34 slots of 4 bytes
+static constexpr SynthFormat L1_LSF = {24000, 128};    // 12 * 64000 / 24000 = 32 slots
+static constexpr SynthFormat L2_MPEG1 = {48000, 576};  // 144 * 192000 / 48000
+#ifdef MICRO_MP3_LAYER12
+static constexpr size_t L1_FRAME_BYTES = L1_MPEG1.frame_bytes;
+#endif
+
+#ifdef MICRO_MP3_LAYER12
+static double subband_tone(int sb, uint32_t rate) {
+    return (sb + 0.5) * rate / 64.0;
+}
+#endif
+
+// Tone codes: 15 levels (4-bit samples), codes 14, 7, 0 are +14/15, 0, -14/15
+static constexpr uint32_t TONE_PATTERN[4] = {14, 7, 0, 7};
+
+// Per-channel scalefactor index of each coded subband (-1 = not coded), the
+// layout described above
+static void synth_scalefactors(int channels, int scf[2][32]) {
+    for (int ch = 0; ch < 2; ch++) {
+        for (int sb = 0; sb < 32; sb++) {
+            scf[ch][sb] = -1;
+        }
+    }
+    scf[0][1] = 9;  // 2^(1 - 9/3) = 0.25
+    if (channels == 2) {
+        scf[1][2] = 9;
+        scf[0][5] = 30;  // 2^-9: near silent
+        scf[1][5] = 9;
+    }
+}
+
+class BitWriter {
+public:
+    explicit BitWriter(std::vector<uint8_t>& out) : out_(out) {}
+    void put(uint32_t value, int bits) {
+        for (int i = bits - 1; i >= 0; i--) {
+            if (this->bit_ == 0) {
+                this->out_.push_back(0);
+            }
+            if ((value >> i) & 1U) {
+                this->out_.back() |= static_cast<uint8_t>(0x80U >> this->bit_);
+            }
+            this->bit_ = (this->bit_ + 1) & 7;
+        }
+    }
+
+private:
+    std::vector<uint8_t>& out_;
+    int bit_{0};
+};
+
+// CRC-16 (x^16 + x^15 + x^2 + 1, initial 0xFFFF) over `bits` bits of `data`
+// starting at bit `first`, continuing `crc`
+static uint16_t mpeg_crc16(const std::vector<uint8_t>& data, size_t first, size_t bits,
+                           uint16_t crc) {
+    for (size_t i = first; i < first + bits; i++) {
+        const unsigned bit = (data[i >> 3] >> (7 - (i & 7))) & 1U;
+        const unsigned msb = (crc >> 15) & 1U;
+        crc = static_cast<uint16_t>(crc << 1);
+        if (msb ^ bit) {
+            crc ^= 0x8005;
+        }
+    }
+    return crc;
+}
+
+static std::vector<uint8_t> make_layer1_stream(int channels, size_t frames, bool crc = false,
+                                               bool lsf = false) {
+    // Allocation 3 = 4-bit samples (15 levels)
+    const uint32_t alloc = 3;
+    const int nb = 4;
+    const int bound = (channels == 2) ? 4 : 32;
+    const SynthFormat fmt = lsf ? L1_LSF : L1_MPEG1;
+    int scf[2][32];
+    synth_scalefactors(channels, scf);
+
+    std::vector<uint8_t> out;
+    for (size_t f = 0; f < frames; f++) {
+        const size_t start = out.size();
+        BitWriter bw(out);
+        // Sync, version (11 MPEG1 / 10 MPEG2), Layer I (11), CRC or not;
+        // bitrate index 4 (MPEG1 128 kbps / LSF 64 kbps), 44.1 or 24 kHz, no
+        // padding; mode mono (11) or joint stereo (01) with mode_ext 0 (bound 4)
+        bw.put(0x7FF, 11);
+        bw.put(lsf ? 2 : 3, 2);
+        bw.put(3, 2);
+        bw.put(crc ? 0 : 1, 1);
+        bw.put(4, 4);
+        bw.put(lsf ? 1 : 0, 2);
+        bw.put(0, 2);
+        bw.put(channels == 1 ? 3 : 1, 2);
+        bw.put(0, 6);
+        if (crc) {
+            bw.put(0, 16);  // patched below
+        }
+        const size_t alloc_start = (out.size() - start) * 8;
+
+        for (int sb = 0; sb < 32; sb++) {
+            if (sb < bound) {
+                for (int ch = 0; ch < channels; ch++) {
+                    bw.put(scf[ch][sb] >= 0 ? alloc : 0, 4);
+                }
+            } else {
+                bw.put(scf[0][sb] >= 0 ? alloc : 0, 4);
+            }
+        }
+        if (crc) {
+            // Header bits 16-31, then the bit allocation
+            const size_t alloc_bits = static_cast<size_t>(bound * channels + (32 - bound)) * 4;
+            std::vector<uint8_t> frame(out.begin() + static_cast<std::ptrdiff_t>(start), out.end());
+            uint16_t c = mpeg_crc16(frame, 16, 16, 0xFFFF);
+            c = mpeg_crc16(frame, alloc_start, alloc_bits, c);
+            out[start + 4] = static_cast<uint8_t>(c >> 8);
+            out[start + 5] = static_cast<uint8_t>(c & 0xFF);
+        }
+        for (int sb = 0; sb < 32; sb++) {
+            for (int ch = 0; ch < channels; ch++) {
+                if (scf[(sb < bound) ? ch : 0][sb] >= 0) {
+                    bw.put(static_cast<uint32_t>(scf[ch][sb]), 6);
+                }
+            }
+        }
+        for (int t = 0; t < 12; t++) {
+            const uint32_t code = TONE_PATTERN[t & 3];
+            for (int sb = 0; sb < 32; sb++) {
+                const int coded = (sb < bound) ? channels : 1;
+                for (int ch = 0; ch < coded; ch++) {
+                    if (scf[ch][sb] >= 0) {
+                        bw.put(code, nb);
+                    }
+                }
+            }
+        }
+        out.resize(start + fmt.frame_bytes, 0);
+    }
+    return out;
+}
+
+// Layer II, MPEG1 48 kHz 192 kbps: allocation table B.2a (27 subbands; its
+// per-channel rate is 96 kbps stereo, 192 mono). Each coded subband uses the
+// 15-level class (4-bit samples, not grouped): allocation 3 in subbands 0-2
+// (row 5), allocation 5 in subbands 3-10 (row 4). One scalefactor per subband
+// (scfsi 2).
+static std::vector<uint8_t> make_layer2_stream(int channels, size_t frames, bool crc = false) {
+    static const int NBAL[27] = {4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3,
+                                 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2};
+    const int sblimit = 27;
+    const int bound = (channels == 2) ? 4 : sblimit;
+    int scf[2][32];
+    synth_scalefactors(channels, scf);
+    auto alloc_of = [](int sb) -> uint32_t { return sb < 3 ? 3 : 5; };
+
+    std::vector<uint8_t> out;
+    for (size_t f = 0; f < frames; f++) {
+        const size_t start = out.size();
+        BitWriter bw(out);
+        // Sync, MPEG1, Layer II (10), CRC or not; 192 kbps (index 10), 48 kHz,
+        // no padding; mono or joint stereo, mode_ext 0 (bound 4)
+        bw.put(0x7FF, 11);
+        bw.put(3, 2);
+        bw.put(2, 2);
+        bw.put(crc ? 0 : 1, 1);
+        bw.put(10, 4);
+        bw.put(1, 2);
+        bw.put(0, 2);
+        bw.put(channels == 1 ? 3 : 1, 2);
+        bw.put(0, 6);
+        if (crc) {
+            bw.put(0, 16);  // patched below
+        }
+        const size_t alloc_start = (out.size() - start) * 8;
+
+        for (int sb = 0; sb < sblimit; sb++) {
+            const int coded = (sb < bound) ? channels : 1;
+            for (int ch = 0; ch < coded; ch++) {
+                bw.put(scf[ch][sb] >= 0 ? alloc_of(sb) : 0, NBAL[sb]);
+            }
+        }
+        // scfsi 2 (one scalefactor for the frame) for every allocated subband
+        // and channel; above the bound both channels share the allocation
+        for (int sb = 0; sb < sblimit; sb++) {
+            for (int ch = 0; ch < channels; ch++) {
+                if (scf[(sb < bound) ? ch : 0][sb] >= 0) {
+                    bw.put(2, 2);
+                }
+            }
+        }
+        if (crc) {
+            // Header bits 16-31, then the bit allocation and scfsi
+            std::vector<uint8_t> frame(out.begin() + static_cast<std::ptrdiff_t>(start), out.end());
+            size_t bits = 0;
+            for (int sb = 0; sb < sblimit; sb++) {
+                const int coded = (sb < bound) ? channels : 1;
+                bits += static_cast<size_t>(coded * NBAL[sb]);
+                for (int ch = 0; ch < channels; ch++) {
+                    if (scf[(sb < bound) ? ch : 0][sb] >= 0) {
+                        bits += 2;
+                    }
+                }
+            }
+            uint16_t c = mpeg_crc16(frame, 16, 16, 0xFFFF);
+            c = mpeg_crc16(frame, alloc_start, bits, c);
+            out[start + 4] = static_cast<uint8_t>(c >> 8);
+            out[start + 5] = static_cast<uint8_t>(c & 0xFF);
+        }
+        for (int sb = 0; sb < sblimit; sb++) {
+            for (int ch = 0; ch < channels; ch++) {
+                if (scf[(sb < bound) ? ch : 0][sb] >= 0) {
+                    bw.put(static_cast<uint32_t>(scf[ch][sb]), 6);
+                }
+            }
+        }
+        for (int gr = 0; gr < 12; gr++) {
+            for (int sb = 0; sb < sblimit; sb++) {
+                const int coded = (sb < bound) ? channels : 1;
+                for (int ch = 0; ch < coded; ch++) {
+                    if (scf[ch][sb] >= 0) {
+                        for (int s = 0; s < 3; s++) {
+                            bw.put(TONE_PATTERN[(3 * gr + s) & 3], 4);
+                        }
+                    }
+                }
+            }
+        }
+        out.resize(start + L2_MPEG1.frame_bytes, 0);
+    }
+    return out;
+}
+
+#ifdef MICRO_MP3_LAYER12
+// Layer II, MPEG1 mono 32 kHz 384 kbps (table B.2b, 30 subbands), every
+// scalefactor 2.0, built to drive the synthesis filterbank as hard as the
+// bitstream allows: subbands 0-2 use the 3-level class (allocation 1), 3-15
+// the 9-level class (allocation 4), all positive, and 16-29 the 65535-level
+// class at its most negative code. cw3 and cw9 are the grouped codewords of
+// the 3- and 9-level subbands: 26 and 728 are the largest legal ones (codes
+// 2, 2, 2 and 8, 8, 8); 31 and 1023 are above the n^3 - 1 a codeword can hold,
+// and unclamped decode their third code to 4/3 and 16/9 of the scalefactor,
+// which overflows int32 in the DCT.
+static std::vector<uint8_t> make_layer2_extreme_stream(uint32_t cw3, uint32_t cw9, size_t frames) {
+    static const int NBAL[30] = {4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3,
+                                 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2};
+    static const uint32_t ALLOC[30] = {1, 1, 1, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+                                       4, 7, 7, 7, 7, 7, 7, 7, 3, 3, 3, 3, 3, 3, 3};
+    const size_t frame_bytes = 1728;  // 144 * 384000 / 32000
+    std::vector<uint8_t> out;
+    for (size_t f = 0; f < frames; f++) {
+        const size_t start = out.size();
+        BitWriter bw(out);
+        bw.put(0x7FF, 11);
+        bw.put(3, 2);
+        bw.put(2, 2);
+        bw.put(1, 1);
+        bw.put(14, 4);  // 384 kbps
+        bw.put(2, 2);   // 32 kHz
+        bw.put(0, 2);
+        bw.put(3, 2);  // mono
+        bw.put(0, 6);
+        for (int sb = 0; sb < 30; sb++) {
+            bw.put(ALLOC[sb], NBAL[sb]);
+        }
+        for (int sb = 0; sb < 30; sb++) {
+            bw.put(2, 2);
+        }
+        for (int sb = 0; sb < 30; sb++) {
+            bw.put(0, 6);
+        }
+        for (int gr = 0; gr < 12; gr++) {
+            for (int sb = 0; sb < 30; sb++) {
+                if (sb < 3) {
+                    bw.put(cw3, 5);
+                } else if (sb < 16) {
+                    bw.put(cw9, 10);
+                } else {
+                    bw.put(0, 16);
+                    bw.put(0, 16);
+                    bw.put(0, 16);
+                }
+            }
+        }
+        out.resize(start + frame_bytes, 0);
+    }
+    return out;
+}
+#endif
+
 // ============================================================================
 // Tests
 // ============================================================================
@@ -251,6 +573,7 @@ static bool test_stream_info_contract() {
         CHECK_EQ(dec.get_sample_rate(), 0);
         CHECK_EQ(dec.get_channels(), 0);
         CHECK_EQ(dec.get_samples_per_frame(), 0);
+        CHECK_EQ(dec.get_layer(), 0);
 
         DecodeOutput out = decode_stream(dec, data.data(), data.size());
         if (out.errored) {
@@ -270,9 +593,10 @@ static bool test_stream_info_contract() {
             CHECK(out.bitrate > 0);
         }
 
-        // samples_per_frame follows the MPEG version once probed.
-        const size_t spf = (fx.version == micro_mp3::MP3_MPEG1) ? 1152 : 576;
+        // samples_per_frame follows the layer and MPEG version once probed.
+        const size_t spf = (fx.layer == 2 || fx.version == micro_mp3::MP3_MPEG1) ? 1152 : 576;
         CHECK_EQ(dec.get_samples_per_frame(), spf);
+        CHECK_EQ(dec.get_layer(), fx.layer);
         CHECK(dec.is_initialized());
 
         // Some audio actually came out.
@@ -326,6 +650,11 @@ static bool test_decode_accuracy() {
         {"sine_mono_44100.mp3", 44100, 1, {600.0, 0.0}},
         {"sine_stereo_22050.mp3", 22050, 2, {400.0, 1500.0}},
         {"sine_mono_24000_8kbps.mp3", 24000, 1, {440.0, 0.0}},
+#ifdef MICRO_MP3_LAYER12
+        {"sine_stereo_44100_l2.mp2", 44100, 2, {500.0, 1700.0}},
+        {"sine_mono_24000_l2.mp2", 24000, 1, {440.0, 0.0}},
+        {"sine_stereo_44100_l2_64k.mp2", 44100, 2, {500.0, 1700.0}},
+#endif
     };
     const double decoys[] = {120.0, 250.0, 1000.0, 2500.0, 3500.0};
 
@@ -1190,8 +1519,491 @@ static bool test_crc_validation() {
     CHECK_EQ(muted.decode_errors, 0);
     CHECK_EQ(muted.pcm.size(), ref.pcm.size());
     CHECK(longest_quiet_run(muted.pcm) >= 1000);
+
+#ifdef MICRO_MP3_LAYER12
+    // Layer II: the CRC covers the header, bit allocation and scfsi. A
+    // protected stream decodes exactly like the unprotected one, and a frame
+    // whose scfsi no longer matches the CRC is muted, both of its blocks
+    std::vector<uint8_t> l2 = make_layer2_stream(2, 20, true);
+    CHECK((l2[1] & 0x01) == 0);
+    std::vector<uint8_t> l2_plain = make_layer2_stream(2, 20);
+    Mp3Decoder dec_l2;
+    DecodeOutput ref_l2 = decode_stream(dec_l2, l2.data(), l2.size());
+    Mp3Decoder dec_l2_plain;
+    DecodeOutput plain_l2 = decode_stream(dec_l2_plain, l2_plain.data(), l2_plain.size());
+    CHECK(!ref_l2.errored);
+    CHECK_EQ(ref_l2.decode_errors, 0);
+    CHECK(outputs_equal(ref_l2, plain_l2));
+    CHECK(longest_quiet_run(ref_l2.pcm) < 256);
+    // Stereo, bound 4: allocations take 4 * 2 * 4 + 7 * 4 + 12 * 3 + 4 * 2 =
+    // 104 bits after the 48-bit header and CRC, so the scfsi starts at bit 152,
+    // in byte 19. Flipping a bit there changes an scfsi value (and so what
+    // follows), and the CRC no longer matches.
+    l2[10 * L2_MPEG1.frame_bytes + 19] ^= 0x80;
+    Mp3Decoder dec_l2_mute;
+    DecodeOutput muted_l2 = decode_stream(dec_l2_mute, l2.data(), l2.size());
+    CHECK(!muted_l2.errored);
+    CHECK_EQ(muted_l2.decode_errors, 0);
+    CHECK_EQ(muted_l2.pcm.size(), ref_l2.pcm.size());
+    CHECK(longest_quiet_run(muted_l2.pcm) >= 2 * 1152);
+
+    // Layer I: the CRC covers the header and the bit allocation
+    std::vector<uint8_t> l1 = make_layer1_stream(2, 40, true);
+    CHECK((l1[1] & 0x01) == 0);
+    Mp3Decoder dec_l1;
+    DecodeOutput ref_l1 = decode_stream(dec_l1, l1.data(), l1.size());
+    CHECK(!ref_l1.errored);
+    CHECK_EQ(ref_l1.decode_errors, 0);
+    CHECK(longest_quiet_run(ref_l1.pcm) < 256);
+    // The protected stream decodes exactly like the unprotected one
+    std::vector<uint8_t> l1_plain = make_layer1_stream(2, 40);
+    Mp3Decoder dec_l1_plain;
+    DecodeOutput plain_l1 = decode_stream(dec_l1_plain, l1_plain.data(), l1_plain.size());
+    CHECK(outputs_equal(ref_l1, plain_l1));
+
+    l1[20 * L1_FRAME_BYTES + 7] ^= 0x01;  // a bit allocation bit in frame 20
+    Mp3Decoder dec_l1_mute;
+    DecodeOutput muted_l1 = decode_stream(dec_l1_mute, l1.data(), l1.size());
+    CHECK(!muted_l1.errored);
+    CHECK_EQ(muted_l1.decode_errors, 0);
+    CHECK_EQ(muted_l1.pcm.size(), ref_l1.pcm.size());
+    CHECK(longest_quiet_run(muted_l1.pcm) >= 2 * 384);
+#endif
     return true;
 }
+
+#ifdef MICRO_MP3_LAYER12
+// Check a decoded synthetic stream (see make_layer1_stream): the format, the
+// length, and that each subband's tone comes out in the right channel,
+// including the joint stereo (intensity) subband, scaled by each channel's own
+// scalefactor.
+static bool check_synthetic(const Mp3Decoder& dec, const DecodeOutput& out, uint32_t rate,
+                            int channels, Mp3Version version, uint32_t bitrate, uint8_t layer,
+                            size_t frames) {
+    const size_t spf = (layer == 1) ? 384 : 1152;
+    CHECK(!out.errored);
+    CHECK_EQ(out.decode_errors, 0);
+    CHECK_EQ(out.sample_rate, rate);
+    CHECK_EQ(out.channels, channels);
+    CHECK_EQ(out.version, version);
+    CHECK_EQ(out.bitrate, bitrate);
+    CHECK_EQ(dec.get_layer(), layer);
+    CHECK_EQ(dec.get_samples_per_frame(), spf);
+    CHECK_EQ(out.pcm.size(), frames * spf * static_cast<size_t>(channels));
+
+    const size_t start = 4096;
+    const size_t n = 16384;
+    CHECK(out.pcm.size() >= (start + n) * static_cast<size_t>(channels));
+    const int16_t* base = out.pcm.data() + start * static_cast<size_t>(channels);
+    const size_t stride = static_cast<size_t>(channels);
+    // Decoys away from every tone, as fractions of the sample rate
+    const double decoys[] = {0.005, 0.06, 0.07, 0.11};
+    for (int ch = 0; ch < channels; ch++) {
+        const double tone = subband_tone(ch == 0 ? 1 : 2, rate);
+        const double p = goertzel_power(base, n, stride, static_cast<size_t>(ch), tone, rate);
+        // A clearly audible tone, not near silence
+        CHECK(p > 1e6);
+        for (double d : decoys) {
+            const double pf =
+                goertzel_power(base, n, stride, static_cast<size_t>(ch), d * rate, rate);
+            if (p < 100.0 * pf) {
+                std::printf("    Layer %u ch%d: tone %.1f (%.3g) not >> decoy %.0f (%.3g)\n", layer,
+                            ch, tone, p, d * rate, pf);
+                return false;
+            }
+        }
+        if (channels == 2) {
+            const double other = subband_tone(ch == 0 ? 2 : 1, rate);
+            const double po = goertzel_power(base, n, stride, static_cast<size_t>(ch), other, rate);
+            CHECK(p > 100.0 * po);
+        }
+    }
+    if (channels == 2) {
+        // Intensity subband: loud right, near silent left
+        const double f = subband_tone(5, rate);
+        const double left = goertzel_power(base, n, 2, 0, f, rate);
+        const double right = goertzel_power(base, n, 2, 1, f, rate);
+        CHECK(right > 1000.0 * left);
+        CHECK(right > 1e6);
+    }
+    return true;
+}
+
+// Layer I has no fixture (see make_layer1_stream): decode synthetic MPEG1 and
+// MPEG2 LSF frames, mono and joint stereo, whole and in chunks.
+static bool test_layer1_synthetic() {
+    const size_t frames = 120;
+    for (int lsf = 0; lsf <= 1; lsf++) {
+        const SynthFormat fmt = lsf ? L1_LSF : L1_MPEG1;
+        for (int channels = 1; channels <= 2; channels++) {
+            std::vector<uint8_t> data = make_layer1_stream(channels, frames, false, lsf != 0);
+            Mp3Decoder dec;
+            DecodeOutput out = decode_stream(dec, data.data(), data.size());
+            if (!check_synthetic(dec, out, fmt.rate, channels,
+                                 lsf ? micro_mp3::MP3_MPEG2 : micro_mp3::MP3_MPEG1,
+                                 lsf ? 64 : 128, 1, frames)) {
+                std::printf("    Layer I %s %s\n", lsf ? "LSF" : "MPEG1",
+                            channels == 1 ? "mono" : "stereo");
+                return false;
+            }
+            // Chunked input decodes identically
+            Mp3Decoder dec_chunked;
+            DecodeOutput chunked = decode_stream(dec_chunked, data.data(), data.size(), 29);
+            CHECK(outputs_equal(out, chunked));
+        }
+    }
+
+    // A forbidden bit allocation (15) makes the frame corrupt: it is dropped
+    // as a recoverable decode error, and the frames around it still decode
+    std::vector<uint8_t> data = make_layer1_stream(1, 10);
+    data[5 * L1_FRAME_BYTES + 4] |= 0xF0;  // subband 0's allocation in frame 5
+    Mp3Decoder dec;
+    DecodeOutput out = decode_stream(dec, data.data(), data.size());
+    CHECK(!out.errored);
+    CHECK_EQ(out.decode_errors, 1);
+    CHECK_EQ(out.pcm.size(), 9 * 384U);
+    return true;
+}
+
+// Joint stereo Layer II (ffmpeg's encoder writes none): per-channel tones and
+// the shared intensity subband scaled per channel. Then an over-allocated
+// frame (its last subband's samples run past the frame) is dropped.
+static bool test_layer2_synthetic() {
+    const size_t frames = 40;
+    for (int channels = 1; channels <= 2; channels++) {
+        std::vector<uint8_t> data = make_layer2_stream(channels, frames);
+        Mp3Decoder dec;
+        DecodeOutput out = decode_stream(dec, data.data(), data.size());
+        if (!check_synthetic(dec, out, L2_MPEG1.rate, channels, micro_mp3::MP3_MPEG1,
+                             192, 2, frames)) {
+            std::printf("    Layer II %s\n", channels == 1 ? "mono" : "stereo");
+            return false;
+        }
+        Mp3Decoder dec_chunked;
+        DecodeOutput chunked = decode_stream(dec_chunked, data.data(), data.size(), 61);
+        CHECK(outputs_equal(out, chunked));
+    }
+
+    // Over-allocation: give every subband of frame 3 the 65535-level class
+    // (allocation 15 in the 4-bit fields of subbands 0-10 alone needs 11 * 36
+    // * 16 bits, more than the 576-byte frame), keeping the rest of the
+    // frame's bits as they are
+    std::vector<uint8_t> data = make_layer2_stream(1, 6);
+    const size_t f3 = 3 * L2_MPEG1.frame_bytes;
+    for (size_t b = 4; b < 4 + 5; b++) {
+        data[f3 + b] = 0xFF;  // allocations of subbands 0-9: all 15
+    }
+    Mp3Decoder dec;
+    DecodeOutput out = decode_stream(dec, data.data(), data.size());
+    CHECK(!out.errored);
+    CHECK_EQ(out.decode_errors, 1);
+    CHECK_EQ(out.pcm.size(), 5 * 1152U);
+    return true;
+}
+
+// Illegal grouped codewords (above n^3 - 1) have their out-of-range third code
+// clamped to the quantizer's top level, so even a stream built to drive the
+// filterbank as hard as the bitstream allows stays within int32. Unclamped,
+// the illegal stream overflowed in the DCT, which the sanitized build reports.
+// The legal maximum decodes cleanly too, and the illegal stream decodes like
+// the legal one its clamped codes spell: 31 is codes 1, 1, 3 -> 1, 1, 2
+// (codeword 22), and 1023 is 6, 5, 12 -> 6, 5, 8 (codeword 699).
+static bool test_layer2_extreme_codes() {
+    std::vector<uint8_t> maximum = make_layer2_extreme_stream(26, 728, 8);
+    Mp3Decoder dec_max;
+    DecodeOutput out_max = decode_stream(dec_max, maximum.data(), maximum.size());
+    CHECK(!out_max.errored);
+    CHECK_EQ(out_max.pcm.size(), 8 * 1152U);
+
+    std::vector<uint8_t> legal = make_layer2_extreme_stream(22, 699, 8);
+    std::vector<uint8_t> illegal = make_layer2_extreme_stream(31, 1023, 8);
+    Mp3Decoder dec_legal;
+    DecodeOutput out_legal = decode_stream(dec_legal, legal.data(), legal.size());
+    Mp3Decoder dec_illegal;
+    DecodeOutput out_illegal = decode_stream(dec_illegal, illegal.data(), illegal.size());
+    CHECK(!out_legal.errored);
+    CHECK(!out_illegal.errored);
+    CHECK_EQ(out_legal.decode_errors, 0);
+    CHECK_EQ(out_illegal.decode_errors, 0);
+    CHECK_EQ(out_legal.pcm.size(), 8 * 1152U);
+    CHECK(out_illegal.pcm == out_legal.pcm);
+    return true;
+}
+
+// Junk that happens to form a Layer I/II header must not be taken for a frame
+// unless the next header confirms it: a Layer III stream behind such junk
+// probes as Layer III and decodes exactly as without it. A Layer I/II frame
+// at the very end of the input is accepted unconfirmed, so a one-frame file
+// still decodes, whole or in chunks; one followed by junk is not a frame.
+static bool test_layer12_confirmation() {
+    std::vector<uint8_t> mp3 = read_file("sine_stereo_44100_noxing.mp3");
+    CHECK(!mp3.empty());
+    DecodeOutput ref = reference_decode("sine_stereo_44100_noxing.mp3");
+    CHECK(!ref.errored);
+
+    // A Layer I header (MPEG1, 288 kbps, 44.1 kHz: a 312-byte frame) and a
+    // Layer II header (MPEG1, 192 kbps, 44.1 kHz: 626 bytes) over filler that
+    // holds no sync word, then the stream
+    for (int layer = 1; layer <= 2; layer++) {
+        std::vector<uint8_t> junk = {0xFF, static_cast<uint8_t>(layer == 1 ? 0xFF : 0xFD),
+                                     static_cast<uint8_t>(layer == 1 ? 0x90 : 0xA0), 0x00};
+        junk.resize(700, 0x55);
+        std::vector<uint8_t> data = junk;
+        data.insert(data.end(), mp3.begin(), mp3.end());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            Mp3Decoder dec;
+            DecodeOutput out = decode_stream(dec, data.data(), data.size(), chunk);
+            CHECK(!out.errored);  // no MP3_STREAM_INFO_CHANGED either
+            CHECK_EQ(out.info_ready_events, 1);
+            CHECK_EQ(dec.get_layer(), 3);
+            CHECK(outputs_equal(out, ref));
+        }
+    }
+
+    // One Layer II frame alone: decoded at the end of the input
+    std::vector<uint8_t> mp2 = read_file("sine_stereo_44100_l2.mp2");
+    CHECK(mp2.size() > 700);
+    const size_t len = (144 * 192 * 1000) / 44100 + ((mp2[2] >> 1) & 1);
+    std::vector<uint8_t> one(mp2.begin(), mp2.begin() + static_cast<std::ptrdiff_t>(len));
+    for (size_t chunk : {SIZE_MAX, static_cast<size_t>(1), static_cast<size_t>(100)}) {
+        Mp3Decoder dec;
+        DecodeOutput out = decode_stream(dec, one.data(), one.size(), chunk);
+        CHECK(!out.errored);
+        CHECK_EQ(dec.get_layer(), 2);
+        CHECK_EQ(out.pcm.size(), 1152U * 2);
+    }
+    // ... and followed by an ID3v1 tag, which confirms it
+    std::vector<uint8_t> tagged = one;
+    std::vector<uint8_t> id3v1 = {'T', 'A', 'G'};
+    id3v1.resize(128, 0x20);
+    tagged.insert(tagged.end(), id3v1.begin(), id3v1.end());
+    {
+        Mp3Decoder dec;
+        DecodeOutput out = decode_stream(dec, tagged.data(), tagged.size());
+        CHECK(!out.errored);
+        CHECK_EQ(out.pcm.size(), 1152U * 2);
+    }
+    // ... but followed by junk it is not a frame
+    std::vector<uint8_t> junked = one;
+    junked.resize(junked.size() + 64, 0x55);
+    {
+        Mp3Decoder dec;
+        DecodeOutput out = decode_stream(dec, junked.data(), junked.size());
+        CHECK(!out.header_ready);  // never probed: no frame in the input
+        CHECK(out.pcm.empty());
+    }
+    return true;
+}
+
+// Like decode_stream, but after every chunk the caller also makes a call with
+// no input, as a caller polling a buffer that has nothing new yet would. An
+// empty call must not be taken for the end of the stream while a frame is
+// still arriving.
+static DecodeOutput decode_with_empty_polls(const std::vector<uint8_t>& data, size_t chunk) {
+    DecodeOutput out;
+    Mp3Decoder dec;
+    std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+    size_t off = 0;
+    for (size_t calls = 0; calls < 64 * (data.size() + 1024); calls++) {
+        const bool poll = (calls % 2) == 1;
+        const size_t avail = poll ? 0 : std::min(chunk, data.size() - off);
+        size_t consumed = 0;
+        size_t samples = 0;
+        Mp3Result r = dec.decode(avail > 0 ? data.data() + off : nullptr, avail,
+                                 reinterpret_cast<uint8_t*>(buf.data()),
+                                 buf.size() * sizeof(int16_t), consumed, samples);
+        off += consumed;
+        if (r == micro_mp3::MP3_STREAM_INFO_READY) {
+            out.info_ready_events++;
+            out.channels = dec.get_channels();
+            out.sample_rate = dec.get_sample_rate();
+            continue;
+        }
+        if (r == micro_mp3::MP3_DECODE_ERROR) {
+            out.decode_errors++;
+            continue;
+        }
+        if (r < 0) {
+            out.errored = true;
+            return out;
+        }
+        out.pcm.insert(out.pcm.end(), buf.data(), buf.data() + samples * out.channels);
+        if (off >= data.size() && consumed == 0 && samples == 0 && poll) {
+            return out;  // input used up and an empty call made no progress
+        }
+    }
+    out.errored = true;
+    return out;
+}
+
+// Regressions for the end of the input, empty calls, and decode errors on the
+// buffered path, with Layer I/II headers that need confirmation in play.
+static bool test_layer12_input_edges() {
+    std::vector<uint8_t> mp3 = read_file("sine_stereo_44100_noxing.mp3");
+    CHECK(!mp3.empty());
+    DecodeOutput ref = reference_decode("sine_stereo_44100_noxing.mp3");
+    CHECK(!ref.errored);
+
+    // Offset of the stream's last frame
+    size_t last = 0;
+    for (size_t off = 0; off < mp3.size();) {
+        const size_t len = frame_length_at(mp3.data() + off, mp3.size() - off);
+        CHECK(len > 0);
+        last = off;
+        off += len;
+    }
+
+    // A Layer II header (626-byte frame) right before the last frame: the
+    // input ends before it could be confirmed, so it is junk, and the real
+    // last frame behind it still decodes
+    const std::vector<uint8_t> fake = {0xFF, 0xFD, 0xA0, 0x04};
+    std::vector<uint8_t> before_last(mp3.begin(), mp3.begin() + static_cast<std::ptrdiff_t>(last));
+    before_last.insert(before_last.end(), fake.begin(), fake.end());
+    before_last.insert(before_last.end(), mp3.begin() + static_cast<std::ptrdiff_t>(last),
+                       mp3.end());
+    // The same header with a whole frame's worth of junk after it, at the end
+    std::vector<uint8_t> trailing = mp3;
+    trailing.insert(trailing.end(), fake.begin(), fake.end());
+    trailing.resize(trailing.size() + 622, 0x55);
+    for (const std::vector<uint8_t>* data : {&before_last, &trailing}) {
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            Mp3Decoder dec;
+            DecodeOutput out = decode_stream(dec, data->data(), data->size(), chunk);
+            CHECK(!out.errored);  // no MP3_STREAM_INFO_CHANGED
+            CHECK_EQ(out.decode_errors, 0);
+            CHECK_EQ(dec.get_layer(), 3);
+            CHECK(outputs_equal(out, ref));
+        }
+    }
+
+    // Empty calls between chunks change nothing, for Layer II streams whose
+    // first frame needs confirmation
+    for (const char* name : {"sine_mono_24000_l2.mp2", "sine_stereo_44100_l2.mp2"}) {
+        DecodeOutput whole = reference_decode(name);
+        CHECK(!whole.errored);
+        for (size_t chunk : {static_cast<size_t>(7), static_cast<size_t>(100)}) {
+            DecodeOutput polled = decode_with_empty_polls(read_file(name), chunk);
+            CHECK(!polled.errored);
+            CHECK_EQ(polled.info_ready_events, 1);
+            if (!outputs_equal(whole, polled)) {
+                std::printf("    %s chunk=%zu with empty calls: %zu samples vs %zu\n", name, chunk,
+                            polled.pcm.size(), whole.pcm.size());
+                return false;
+            }
+        }
+    }
+
+    // A corrupt first frame (every allocation 15: over-allocated) is dropped
+    // alone, whether the input comes whole or in chunks: the next frame's
+    // header, already buffered to confirm the first, is kept
+    std::vector<uint8_t> mp2 = read_file("sine_stereo_44100_l2.mp2");
+    CHECK(mp2.size() > 16);
+    for (size_t b = 4; b < 12; b++) {
+        mp2[b] = 0xFF;
+    }
+    Mp3Decoder dec_whole;
+    DecodeOutput whole = decode_stream(dec_whole, mp2.data(), mp2.size());
+    CHECK(!whole.errored);
+    CHECK_EQ(whole.decode_errors, 1);
+    for (size_t chunk : {static_cast<size_t>(7), static_cast<size_t>(100)}) {
+        Mp3Decoder dec;
+        DecodeOutput out = decode_stream(dec, mp2.data(), mp2.size(), chunk);
+        CHECK(!out.errored);
+        CHECK_EQ(out.decode_errors, 1);
+        CHECK(outputs_equal(out, whole));
+    }
+    return true;
+}
+
+// A Layer III stream followed by a Layer II stream with the same sample rate,
+// channel count and MPEG version: the layer change alone is a format change
+// (samples per frame and the decode path differ), reported once at the seam,
+// and the Layer II stream then decodes exactly as it does standalone.
+static bool test_layer_change() {
+    std::vector<uint8_t> combined = read_file("sine_stereo_44100_noxing.mp3");
+    std::vector<uint8_t> second = read_file("sine_stereo_44100_l2.mp2");
+    CHECK(!combined.empty());
+    CHECK(!second.empty());
+    combined.insert(combined.end(), second.begin(), second.end());
+
+    DecodeOutput ref_second = reference_decode("sine_stereo_44100_l2.mp2");
+    CHECK(!ref_second.errored);
+
+    Mp3Decoder dec;
+    std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+    uint8_t* out = reinterpret_cast<uint8_t*>(buf.data());
+    const size_t out_size = buf.size() * sizeof(int16_t);
+
+    size_t changes = 0;
+    uint8_t layer_before = 0;
+    std::vector<int16_t> after;
+    size_t off = 0;
+    const size_t max_calls = 64 * (combined.size() + 1024);
+    for (size_t calls = 0; calls < max_calls; calls++) {
+        size_t consumed = 0;
+        size_t samples = 0;
+        Mp3Result r = dec.decode(combined.data() + off, combined.size() - off, out, out_size,
+                                 consumed, samples);
+        off += consumed;
+        if (r == micro_mp3::MP3_STREAM_INFO_READY) {
+            layer_before = dec.get_layer();
+            continue;
+        }
+        if (r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+            changes++;
+            CHECK_EQ(dec.get_layer(), 2);
+            CHECK_EQ(dec.get_sample_rate(), 44100u);
+            CHECK_EQ(dec.get_channels(), 2);
+            CHECK_EQ(dec.get_version(), micro_mp3::MP3_MPEG1);
+            CHECK_EQ(dec.get_samples_per_frame(), 1152);
+            continue;
+        }
+        CHECK(r >= 0);
+        if (changes > 0) {
+            after.insert(after.end(), buf.data(), buf.data() + samples * 2);
+        }
+        if (consumed == 0 && samples == 0) {
+            break;
+        }
+    }
+    CHECK_EQ(layer_before, 3);
+    CHECK_EQ(changes, 1u);
+    CHECK(after == ref_second.pcm);
+    return true;
+}
+
+#else
+
+// Without MICRO_MP3_LAYER12, Layer I and II frames are not recognized: a
+// Layer I or II stream decodes to nothing (no stream is found), and one that
+// follows a Layer III stream is skipped like junk, with no format change, so
+// the Layer III audio comes out exactly as it does alone.
+static bool test_layer12_disabled() {
+    CHECK_EQ(micro_mp3::MP3_INPUT_BUFFER_SIZE, 1536U);
+    const std::vector<uint8_t> streams[] = {read_file("sine_stereo_44100_l2.mp2"),
+                                            make_layer1_stream(2, 40), make_layer2_stream(2, 20)};
+    for (const std::vector<uint8_t>& stream : streams) {
+        CHECK(!stream.empty());
+        Mp3Decoder dec;
+        DecodeOutput out = decode_stream(dec, stream.data(), stream.size());
+        CHECK(!out.header_ready);
+        CHECK(out.pcm.empty());
+    }
+
+    std::vector<uint8_t> combined = read_file("sine_stereo_44100_noxing.mp3");
+    std::vector<uint8_t> second = read_file("sine_stereo_44100_l2.mp2");
+    CHECK(!combined.empty());
+    combined.insert(combined.end(), second.begin(), second.end());
+    DecodeOutput ref = reference_decode("sine_stereo_44100_noxing.mp3");
+    CHECK(!ref.errored);
+    Mp3Decoder dec;
+    DecodeOutput out = decode_stream(dec, combined.data(), combined.size());
+    CHECK(!out.errored);  // no MP3_STREAM_INFO_CHANGED
+    CHECK_EQ(dec.get_layer(), 3);
+    CHECK(outputs_equal(out, ref));
+    return true;
+}
+#endif
 
 // Equalizer accessor contract and decode-under-EQ coverage: the default is
 // flat, set_equalizer()/get_equalizer() round-trip every preset, and a
@@ -1224,6 +2036,27 @@ static bool test_equalizer_presets() {
     CHECK(!boosted.errored);
     CHECK_EQ(boosted.pcm.size(), ref.pcm.size());
     CHECK(boosted.pcm != ref.pcm);
+
+#ifdef MICRO_MP3_LAYER12
+    // Layers I and II go through the same equalizer: every non-flat preset
+    // changes their output and keeps its length
+    const std::vector<uint8_t> streams[] = {make_layer1_stream(2, 40),
+                                            read_file("sine_stereo_44100_l2.mp2")};
+    for (const std::vector<uint8_t>& stream : streams) {
+        CHECK(!stream.empty());
+        Mp3Decoder flat;
+        DecodeOutput flat_out = decode_stream(flat, stream.data(), stream.size());
+        CHECK(!flat_out.errored);
+        for (uint8_t eq = micro_mp3::MP3_EQ_BASS_BOOST; eq <= micro_mp3::MP3_EQ_TALK; eq++) {
+            Mp3Decoder dec_eq;
+            dec_eq.set_equalizer(static_cast<micro_mp3::Mp3Equalizer>(eq));
+            DecodeOutput eq_out = decode_stream(dec_eq, stream.data(), stream.size());
+            CHECK(!eq_out.errored);
+            CHECK_EQ(eq_out.pcm.size(), flat_out.pcm.size());
+            CHECK(eq_out.pcm != flat_out.pcm);
+        }
+    }
+#endif
     return true;
 }
 
@@ -1371,6 +2204,17 @@ static bool test_partial_output() {
                      micro_mp3::MP3_EQ_ROCK});
     cases.push_back({"sine_stereo_22050.mp3 (talk EQ)", read_file("sine_stereo_22050.mp3"),
                      micro_mp3::MP3_EQ_TALK});
+#ifdef MICRO_MP3_LAYER12
+    // Layer II's second block is equalized in a later call too
+    cases.push_back({"sine_stereo_44100_l2.mp2 (jazz EQ)", read_file("sine_stereo_44100_l2.mp2"),
+                     micro_mp3::MP3_EQ_JAZZ});
+    cases.push_back({"synthetic Layer II joint stereo", make_layer2_stream(2, 30),
+                     micro_mp3::MP3_EQ_FLAT});
+    // Layer I: one 12-step block per frame
+    cases.push_back({"synthetic Layer I mono", make_layer1_stream(1, 120), micro_mp3::MP3_EQ_FLAT});
+    cases.push_back({"synthetic Layer I joint stereo (pop EQ)", make_layer1_stream(2, 120),
+                     micro_mp3::MP3_EQ_POP});
+#endif
     {
         // MPEG-1 stereo then MPEG-2.5 mono: the change is reported only after
         // the first stream's last frame has been output
@@ -1660,6 +2504,16 @@ static const TestCase TESTS[] = {
     {"equalizer_presets", test_equalizer_presets},
     {"partial_output", test_partial_output},
     {"progress_contract", test_progress_contract},
+#ifdef MICRO_MP3_LAYER12
+    {"layer1_synthetic", test_layer1_synthetic},
+    {"layer_change", test_layer_change},
+    {"layer2_synthetic", test_layer2_synthetic},
+    {"layer2_extreme_codes", test_layer2_extreme_codes},
+    {"layer12_confirmation", test_layer12_confirmation},
+    {"layer12_input_edges", test_layer12_input_edges},
+#else
+    {"layer12_disabled", test_layer12_disabled},
+#endif
 };
 
 int main(int argc, char* argv[]) {
