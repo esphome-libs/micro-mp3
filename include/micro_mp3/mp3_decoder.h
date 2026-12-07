@@ -600,6 +600,24 @@ private:
     /// @return true if the header is confirmed
     static bool confirms_frame(const uint8_t* next, const Mp3FrameInfo& info);
 
+    /// @brief Check for a whole current-stream frame behind the buffer's first byte
+    ///
+    /// Used when a call with no input finds an unconfirmed layer switch: such a
+    /// frame shows the switch was junk before the end of the input. It must
+    /// have the stream's layer, MPEG version and sample rate, lie wholly in the
+    /// buffer, and be followed by a confirming header or tag
+    /// (confirms_frame()) or end exactly at the buffered bytes' end.
+    ///
+    /// @return true if such a frame is buffered
+    bool holds_current_stream_frame() const;
+
+    /// @brief Classify bytes left in the internal buffer after a frame was removed
+    ///
+    /// Bytes buffered to confirm a Layer I/II frame stay behind when it is
+    /// removed. When a tag confirmed it they start that tag, which is then
+    /// skipped (ID3v1) or continued (ID3v2, APE) like one found in the input.
+    void classify_leftover();
+
     /// @brief Drop the internal buffer's first byte and resync on the next sync candidate
     ///
     /// Shifts the buffer so it starts at the next sync-word candidate after byte

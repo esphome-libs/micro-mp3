@@ -1153,6 +1153,44 @@ bool Mp3Decoder::needs_confirmation(const Mp3FrameInfo& info) const {
     return this->probe_done_ ? info.layer != this->layer_ : info.layer != 3;
 }
 
+bool Mp3Decoder::holds_current_stream_frame() const {
+    // Look past the buffer's first byte for a header of the current stream
+    // whose whole frame is buffered and is confirmed by what follows it (the
+    // next header, a tag, or the end of the buffered bytes)
+    for (size_t off = 1; off + FRAME_CONFIRM_BYTES <= this->input_buffer_fill_; off++) {
+        const Mp3FrameInfo info = Mp3Decoder::parse_mp3_frame_header(
+            this->input_buffer_ + off, this->input_buffer_fill_ - off);
+        if (info.frame_length <= 0 || info.layer != this->layer_ ||
+            info.version != this->version_ || info.sample_rate != this->sample_rate_) {
+            continue;
+        }
+        const size_t end = off + static_cast<size_t>(info.frame_length);
+        if (end == this->input_buffer_fill_ ||
+            (end + FRAME_CONFIRM_BYTES <= this->input_buffer_fill_ &&
+             Mp3Decoder::confirms_frame(this->input_buffer_ + end, info))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Mp3Decoder::classify_leftover() {
+    // The bytes left after a frame that a tag confirmed start that tag: skip
+    // it like a tag found in the input, rather than resyncing into it
+    if (this->input_buffer_fill_ == 0) {
+        return;
+    }
+    if (this->probe_done_ && is_id3v1_prefix(this->input_buffer_, this->input_buffer_fill_) &&
+        this->input_buffer_fill_ >= MP3_ID3V1_MAGIC_SIZE) {
+        // The continuation path only completes a partial magic, so skip the
+        // fixed-size trailer from here (the buffered bytes are its start)
+        this->tag_skip_remaining_ = MP3_ID3V1_TAG_SIZE - this->input_buffer_fill_;
+        this->input_buffer_fill_ = 0;
+        return;
+    }
+    this->pending_tag_ = this->classify_fragment(this->input_buffer_, this->input_buffer_fill_);
+}
+
 bool Mp3Decoder::confirms_frame(const uint8_t* next, const Mp3FrameInfo& info) {
     // A tag after a stream's last frame
     if ((next[0] == 'T' && next[1] == 'A' && next[2] == 'G') ||
@@ -1413,14 +1451,22 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
                 // Still incomplete -- wait for more data
                 return MP3_NEED_MORE_DATA;
             }
-            // A layer switch the input ended (a call with no input) before
-            // confirming. A layer switch is never taken unconfirmed: junk
-            // right before the end of a stream must not swallow its last
-            // frames or switch it to noise. Resync inside the buffered bytes,
-            // which hold any real frames that followed.
-            this->expected_frame_length_ = 0;
-            this->resync_buffer();
-            return MP3_NEED_MORE_DATA;
+            // A layer switch that a call with no input finds unconfirmed. A
+            // layer switch is never taken unconfirmed, and junk right before
+            // the end of the input must not swallow the stream's last frames:
+            // when the bytes behind it hold a whole frame of the current
+            // stream, resync onto them.
+            if (this->holds_current_stream_frame()) {
+                this->expected_frame_length_ = 0;
+                this->resync_buffer();
+                return MP3_NEED_MORE_DATA;
+            }
+            // Otherwise keep the bytes: the call may just be a caller with no
+            // new bytes yet, and the switch can still be confirmed. Report what
+            // an empty call with nothing buffered reports, so trailing junk
+            // that looks like a layer switch ends a stream cleanly, as it does
+            // without Layer I/II.
+            return MP3_OK;
         }
     }
     if (confirm && this->input_buffer_fill_ >= target &&
@@ -1478,6 +1524,7 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
                 memmove(this->input_buffer_, this->input_buffer_ + used, remaining);
             }
             this->input_buffer_fill_ = remaining;
+            this->classify_leftover();
         }
 
         frame_decoded = true;
@@ -1503,6 +1550,7 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
     }
     this->input_buffer_fill_ = remaining;
     this->expected_frame_length_ = 0;
+    this->classify_leftover();
     return MP3_DECODE_ERROR;
 }
 

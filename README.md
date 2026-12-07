@@ -227,7 +227,7 @@ MP3 is Layer III. Layer I (`.mp1`) and Layer II (`.mp2`, used in DAB and DVB bro
 
 With it on, the layer is detected from each frame header, so `.mp1`, `.mp2` and `.mp3` streams need no configuration, and `get_layer()` reports it. A change of layer mid-stream is reported as `MP3_STREAM_INFO_CHANGED`. Multichannel MPEG-2 Layer II streams decode as their backward-compatible stereo mix. Gapless trimming applies to Layer III only (Layer I and II streams carry no Xing/LAME data).
 
-Layers I and II make more byte patterns valid frame headers, so junk in a Layer III stream (joining a radio stream mid-frame, dropped bytes) could lock onto a false Layer I or II header. To prevent that, a header that would start a Layer I or II stream, or switch the stream's layer, is accepted only when the 4 bytes after its frame are a matching header or a tag. The one exception is a stream's first frame when a call with no input finds that whole frame buffered, so a one-frame file decodes. Layer III streams decode exactly as in a Layer III-only build.
+Layers I and II make more byte patterns valid frame headers, so junk in a Layer III stream (joining a radio stream mid-frame, dropped bytes) could lock onto a false Layer I or II header. To prevent that, a header that would start a Layer I or II stream, or switch the stream's layer, is accepted only when the 4 bytes after its frame are a matching header or a tag. The one exception is a stream's first frame when a call with no input finds that whole frame buffered, so a one-frame file decodes. A layer switch still unconfirmed when the input ends is never taken: the stream ends with `MP3_OK`, as with other trailing junk. Layer III streams decode exactly as in a Layer III-only build.
 
 ## Performance
 

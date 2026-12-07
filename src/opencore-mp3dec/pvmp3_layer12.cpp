@@ -775,10 +775,18 @@ ERROR_CODE pvmp3_decode_layer1(tPVMP3DecoderExternal *pExt,
     /*
      * Equalize the block into circ_buffer. The equalizer copies all 18 step
      * slots; slots 12-17 land below the 12 real steps, where the synthesis
-     * never reads (see pvmp3_poly_phase_synthesis_finish()).
+     * never reads (see pvmp3_poly_phase_synthesis_finish()). Zero them first
+     * so the equalizer never reads stale or uninitialized work_buf_int32.
      */
     for (int32 ch = 0; ch < nch; ch++)
     {
+        int32 *work = pVars->perChan[ch].work_buf_int32;
+        for (int32 sb = 0; sb < SUBBANDS_NUMBER; sb++)
+        {
+            pv_memset((void*)&work[sb * L12_BLOCK_STEPS + 12],
+                      0,
+                      (L12_BLOCK_STEPS - 12) * sizeof(work[0]));
+        }
         pvmp3_poly_phase_synthesis_start(&pVars->perChan[ch], pExt->equalizerType);
     }
 

@@ -1798,14 +1798,17 @@ static bool test_layer12_confirmation() {
 // Like decode_stream, but after every chunk the caller also makes a call with
 // no input, as a caller polling a buffer that has nothing new yet would. An
 // empty call must not be taken for the end of the stream while a frame is
-// still arriving.
-static DecodeOutput decode_with_empty_polls(const std::vector<uint8_t>& data, size_t chunk) {
+// still arriving. With `polls` false only the final drain is an empty call.
+// MP3_STREAM_INFO_CHANGED is passed over (the tests using it keep the channel
+// count).
+static DecodeOutput decode_with_empty_polls(const std::vector<uint8_t>& data, size_t chunk,
+                                            bool polls = true) {
     DecodeOutput out;
     Mp3Decoder dec;
     std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
     size_t off = 0;
     for (size_t calls = 0; calls < 64 * (data.size() + 1024); calls++) {
-        const bool poll = (calls % 2) == 1;
+        const bool poll = polls ? (calls % 2) == 1 : off >= data.size();
         const size_t avail = poll ? 0 : std::min(chunk, data.size() - off);
         size_t consumed = 0;
         size_t samples = 0;
@@ -1821,6 +1824,9 @@ static DecodeOutput decode_with_empty_polls(const std::vector<uint8_t>& data, si
         }
         if (r == micro_mp3::MP3_DECODE_ERROR) {
             out.decode_errors++;
+            continue;
+        }
+        if (r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
             continue;
         }
         if (r < 0) {
@@ -1889,6 +1895,71 @@ static bool test_layer12_input_edges() {
                 std::printf("    %s chunk=%zu with empty calls: %zu samples vs %zu\n", name, chunk,
                             polled.pcm.size(), whole.pcm.size());
                 return false;
+            }
+        }
+    }
+
+    // A Layer III stream switching to Layer II, polled with empty calls: the
+    // unconfirmed switch is kept while its frame is still arriving
+    {
+        std::vector<uint8_t> combined = mp3;
+        std::vector<uint8_t> second = read_file("sine_stereo_44100_l2.mp2");
+        CHECK(!second.empty());
+        combined.insert(combined.end(), second.begin(), second.end());
+        DecodeOutput plain = decode_with_empty_polls(combined, SIZE_MAX, false);
+        CHECK(!plain.errored);
+        DecodeOutput ref_second = reference_decode("sine_stereo_44100_l2.mp2");
+        CHECK(plain.pcm.size() == ref.pcm.size() + ref_second.pcm.size());
+        for (size_t chunk : {static_cast<size_t>(7), static_cast<size_t>(100)}) {
+            DecodeOutput polled = decode_with_empty_polls(combined, chunk);
+            CHECK(!polled.errored);
+            if (!outputs_equal(plain, polled)) {
+                std::printf("    layer switch chunk=%zu with empty calls: %zu samples vs %zu\n",
+                            chunk, polled.pcm.size(), plain.pcm.size());
+                return false;
+            }
+        }
+    }
+
+    // A tag confirming a one-frame Layer II stream's first frame stays a tag
+    // once the frame is decoded, even when its first bytes were buffered with
+    // the frame: a frame header inside it is skipped, not decoded
+    {
+        std::vector<uint8_t> l2 = read_file("sine_stereo_44100_l2.mp2");
+        CHECK(l2.size() > 700);
+        const size_t len = (144 * 192 * 1000) / 44100 + ((l2[2] >> 1) & 1);
+        const std::vector<uint8_t> one(l2.begin(), l2.begin() + static_cast<std::ptrdiff_t>(len));
+        std::vector<uint8_t> two = one;
+        two.insert(two.end(), one.begin(), one.end());
+        Mp3Decoder dec_two;
+        DecodeOutput expected = decode_stream(dec_two, two.data(), two.size());
+        CHECK(!expected.errored);
+        CHECK_EQ(expected.pcm.size(), 2 * 1152U * 2);
+
+        std::vector<uint8_t> id3v1 = {'T', 'A', 'G'};
+        id3v1.resize(128, 0x20);
+        std::vector<uint8_t> id3v2 = {'I', 'D', '3', 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 32};
+        id3v2.resize(10 + 32, 0x20);
+        for (size_t i = 0; i < fake.size(); i++) {
+            id3v1[8 + i] = fake[i];
+            id3v2[10 + i] = fake[i];
+        }
+        for (const std::vector<uint8_t>* tag : {&id3v1, &id3v2}) {
+            std::vector<uint8_t> data = one;
+            data.insert(data.end(), tag->begin(), tag->end());
+            data.insert(data.end(), one.begin(), one.end());
+            for (size_t chunk : {SIZE_MAX, static_cast<size_t>(1), static_cast<size_t>(7),
+                                 static_cast<size_t>(100)}) {
+                Mp3Decoder dec;
+                DecodeOutput out = decode_stream(dec, data.data(), data.size(), chunk);
+                CHECK(!out.errored);
+                CHECK_EQ(out.decode_errors, 0);
+                if (!outputs_equal(out, expected)) {
+                    std::printf("    %s tag chunk=%zu: %zu samples vs %zu\n",
+                                tag == &id3v1 ? "ID3v1" : "ID3v2", chunk, out.pcm.size(),
+                                expected.pcm.size());
+                    return false;
+                }
             }
         }
     }
