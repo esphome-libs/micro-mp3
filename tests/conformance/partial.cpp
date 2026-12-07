@@ -16,12 +16,12 @@
  *
  * Decodes a .bit bitstream with output buffers smaller than an MP3 frame and
  * requires the PCM to be byte-identical to the decode with the recommended
- * whole-frame buffer (MP3_MIN_OUTPUT_BUFFER_BYTES). The buffers are 32 frames
- * (the minimum, one polyphase synthesis time step), 33, 100 and 32 frames short
- * of an MP3 frame, each fed the whole bitstream, plus a 33-frame buffer fed 37
- * bytes at a time, which is compared with a whole-frame decode fed the same
- * chunks. Every decode drains its pending output with a null input after the
- * last chunk.
+ * whole-frame buffer (MP3_MIN_OUTPUT_BUFFER_BYTES). The buffers are 1 frame
+ * (the minimum), 7, 32 (one polyphase synthesis time step), 33, 100, 441
+ * (10 ms at 44.1 kHz) and 1 and 32 frames short of an MP3 frame, each fed the
+ * whole bitstream, plus a 33-frame buffer fed 37 bytes at a time, which is
+ * compared with a whole-frame decode fed the same chunks. Every decode drains
+ * its pending output with a null input after the last chunk.
  *
  * Prints one line ending in a status:
  *   PASS      every small-buffer decode matched its reference
@@ -99,9 +99,13 @@ int main(int argc, char* argv[]) {
     };
     const size_t spf = ref_info.samples_per_frame;
     const Run runs[] = {
+        {1, SIZE_MAX, &ref},
+        {7, SIZE_MAX, &ref},
         {32, SIZE_MAX, &ref},
         {33, SIZE_MAX, &ref},
         {100, SIZE_MAX, &ref},
+        {441, SIZE_MAX, &ref},
+        {spf - 1, SIZE_MAX, &ref},
         {spf - 32, SIZE_MAX, &ref},
         {33, SMALL_CHUNK, &chunked_ref},
     };

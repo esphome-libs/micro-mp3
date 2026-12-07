@@ -60,9 +60,11 @@ static constexpr size_t MAX_CONTROL_BYTES = 64;
 static constexpr int MAX_ITERATIONS = 8192;
 static constexpr size_t MAX_DECODED_BYTES = (1U << 20) * sizeof(int16_t);
 
-// One polyphase synthesis time step: the smallest output decode() accepts, in
-// frames (one int16 sample per channel each).
-static constexpr size_t kStepFrames = 32;
+// Partial-output buffer sizes in frames (one int16 sample per channel each),
+// all below the smallest Layer II or III frame (576): the 1-frame minimum,
+// sizes that split a 32-frame synthesis time step, and whole steps.
+static constexpr size_t kPartialFrames[16] = {1,   2,   7,   31,  32,  33,  64,  100,
+                                              127, 160, 241, 288, 383, 441, 480, 575};
 
 // Per-pass options decoded from the cfg byte.
 struct PassConfig {
@@ -102,12 +104,15 @@ static void check_oracle(const Mp3Decoder& dec, Mp3Result result, size_t consume
     if (consumed > offered) {
         std::abort();
     }
-    // Partial output: pending samples go out first, consuming no input, and the
-    // pending count drops by what was output. NEED_MORE_DATA comes only with
-    // nothing pending. (TOO_SMALL leaves everything as it was.)
+    // Partial output: pending samples go out first, consuming no input, filling
+    // the buffer (or all of them, if fewer), and the pending count drops by
+    // what was output. NEED_MORE_DATA comes only with nothing pending.
+    // (TOO_SMALL leaves everything as it was.)
     if (pending_before > 0 && result != micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL) {
-        if (result != micro_mp3::MP3_OK || consumed != 0 || samples == 0 ||
-            samples > pending_before || dec.get_pending_samples() != pending_before - samples) {
+        const size_t capacity = output_size / (dec.get_channels() * sizeof(int16_t));
+        if (result != micro_mp3::MP3_OK || consumed != 0 ||
+            samples != std::min(pending_before, capacity) ||
+            dec.get_pending_samples() != pending_before - samples) {
             std::abort();
         }
     }
@@ -140,6 +145,12 @@ static void check_oracle(const Mp3Decoder& dec, Mp3Result result, size_t consume
     if (channels > 0 && (written % (channels * sizeof(int16_t))) != 0) {
         std::abort();
     }
+    // A call that outputs samples fills the buffer, or leaves nothing pending
+    // (it finished the MP3 frame)
+    if (result == micro_mp3::MP3_OK && samples > 0 &&
+        samples != output_size / (channels * sizeof(int16_t)) && dec.get_pending_samples() != 0) {
+        std::abort();
+    }
     // STREAM_INFO_READY is the probe return: no audio yet, only a few header
     // bytes consumed, and a now-valid sample rate.
     if (result == micro_mp3::MP3_STREAM_INFO_READY) {
@@ -170,8 +181,8 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
     size_t window_extra = 0;  // grows when a frame needs more contiguous input
     bool header_ready = false;
 
-    // Dedicated output buffer for the undersized-output guard probe: one int16
-    // below the 32-frame minimum for the stream's channel count, kept as its
+    // Dedicated output buffer for the undersized-output guard probe: one byte
+    // below the 1-frame minimum for the stream's channel count, kept as its
     // own allocation (sized per call). If decode() ever wrote PCM despite being
     // told the buffer is too small, the write lands past this allocation and
     // ASan traps a heap-buffer-overflow. Passing the full-size pcm buffer would
@@ -209,7 +220,7 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
         // The write itself is policed by ASan via the `undersized` allocation.
         if (cfg.stress_output && header_ready && (iterations & 0x03) == 0 &&
             dec.get_channels() > 0) {
-            undersized.assign((kStepFrames * dec.get_channels() - 1) * sizeof(int16_t), 0);
+            undersized.assign((dec.get_channels() * sizeof(int16_t)) - 1, 0);
             const size_t pending = dec.get_pending_samples();
             size_t c2 = 123;
             size_t s2 = 123;
@@ -282,9 +293,10 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
     // decoder at EOF: a null input with length 0. This drives the
     // input_len == 0 path: pending output of the last MP3 frame comes out
     // first, then a clean frame boundary returns MP3_OK with no samples.
-    // Bounded (a frame is at most 36 time steps) so a decoder that never
+    // Bounded (with a 1-frame buffer, the pending frame and a frame held back
+    // by a format change take at most 1152 calls each) so a decoder that never
     // settles cannot spin here.
-    const int max_flush = static_cast<int>(micro_mp3::MP3_MAX_SAMPLES_PER_FRAME / kStepFrames) + 4;
+    const int max_flush = static_cast<int>(2 * micro_mp3::MP3_MAX_SAMPLES_PER_FRAME) + 8;
     for (int flush = 0; flush < max_flush; flush++) {
         const size_t pending_before = dec.get_pending_samples();
         const size_t out_size = output_size();
@@ -330,12 +342,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     pcfg.replay = (cfg & 0x01) != 0;
     pcfg.big_output = (cfg & 0x02) != 0;
     pcfg.stress_output = (cfg & 0x04) != 0;
-    // bit 3: partial output. Bits 4..7 pick a buffer of 32..542 frames, from
-    // the 32-frame minimum to just under a 576-sample frame (MPEG-2/2.5 Layer
-    // III), so every Layer II and III frame is output across several calls. A
-    // Layer I frame (384) is, for buffers below 384 frames.
-    pcfg.output_frames =
-        (cfg & 0x08) != 0 ? kStepFrames + static_cast<size_t>(cfg >> 4) * 34 : 0;
+    // bit 3: partial output. Bits 4..7 pick a buffer of 1..575 frames from
+    // kPartialFrames, all under a 576-sample frame (MPEG-2/2.5 Layer III), so
+    // every Layer II and III frame is output across several calls. A Layer I
+    // frame (384) is, for buffers below 384 frames.
+    pcfg.output_frames = (cfg & 0x08) != 0 ? kPartialFrames[cfg >> 4] : 0;
 
     // Reserve up to 1/8 of the input (capped) for chunk control. Tiny inputs
     // fall back to a single neutral control byte so the decoder still sees the

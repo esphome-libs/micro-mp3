@@ -29,9 +29,8 @@
 #include <memory>
 #include <vector>
 
-// Smallest --output-frames: one polyphase synthesis time step, the smallest
-// output buffer decode() accepts
-constexpr size_t MIN_OUTPUT_FRAMES = 32;
+// Smallest --output-frames: the smallest output buffer decode() accepts
+constexpr size_t MIN_OUTPUT_FRAMES = 1;
 // Largest --output-frames: a whole 1152-sample frame (Layer II, MPEG-1 Layer
 // III), the largest of any stream, so a bigger buffer never helps
 constexpr size_t MAX_OUTPUT_FRAMES = micro_mp3::MP3_MAX_SAMPLES_PER_FRAME;

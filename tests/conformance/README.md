@@ -119,11 +119,12 @@ decoding cannot pass; only the excluded vectors above may report it.
 `run_conformance.sh --partial` checks decoding into output buffers smaller than
 an MP3 frame instead of accuracy. It builds the `partial` tool with
 AddressSanitizer and UndefinedBehaviorSanitizer (into `build-partial/`) and,
-for every vector, decodes with buffers of 32 frames (the minimum, one
-polyphase synthesis time step), 33, 100 and 32 frames short of an MP3 frame,
-plus a 33-frame buffer fed 37 input bytes at a time. Each must be
-byte-identical to the decode with a whole-frame buffer, fed the same way. Every
-decode drains the last frame's pending output with a null input.
+for every vector, decodes with buffers of 1 frame (the minimum), 7, 32 (one
+polyphase synthesis time step), 33, 100, 441 (10 ms at 44.1 kHz) and 1 and 32
+frames short of an MP3 frame, plus a 33-frame buffer fed 37 input bytes at a
+time. Each must be byte-identical to the decode with a whole-frame buffer, fed
+the same way. Every decode drains the last frame's pending output with a null
+input.
 
 ```text
 VECTOR                                       RESULT
