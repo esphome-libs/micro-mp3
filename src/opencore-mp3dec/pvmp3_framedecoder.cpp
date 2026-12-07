@@ -286,12 +286,14 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
      *
      *  microMP3 CHANGE: this function no longer writes PCM; it leaves the
      *  frame's output pending for pvmp3_synthesize(), which writes it in time
-     *  steps of SUBBANDS_NUMBER samples per channel. The output buffer only
-     *  has to hold one step, so the frame is never consumed by a caller that
-     *  could not take any of its output. On success outputFrameSize reports
-     *  the whole frame's PCM (all channels), now pending.
+     *  steps of SUBBANDS_NUMBER samples per channel (a caller with less room
+     *  takes a step through pvmp3_stepBuffer()). The output buffer only has
+     *  to hold one sample per channel, so the frame is never consumed by a
+     *  caller that could not take any of its output. On success
+     *  outputFrameSize reports the whole frame's PCM (all channels), now
+     *  pending.
      */
-    if (pExt->outputFrameSize >= SUBBANDS_NUMBER * pVars->num_channels)
+    if (pExt->outputFrameSize >= pVars->num_channels)
     {
         pExt->outputFrameSize = outputFrameSize;
     }
@@ -762,6 +764,19 @@ int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
     }
 
     return written;
+}
+
+/*
+ * microMP3: where pvmp3_synthesize() can write one time step (SUBBANDS_NUMBER
+ * samples per channel, interleaved) that the caller hands out in pieces. The
+ * memory is Scratch_mem, which pvmp3_framedecoder() overwrites: a step written
+ * here stays valid only until the next frame is decoded.
+ */
+int16 *pvmp3_stepBuffer(void *pMem)
+{
+    tmp3dec_file *pVars = (tmp3dec_file *)pMem;
+
+    return pVars->stepBuffer;
 }
 
 
