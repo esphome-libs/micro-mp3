@@ -34,10 +34,10 @@ bare seed loses ~65 bytes off its end while the rest decodes as-is.
   buffer, no undersize stress, ~257-byte chunks, flat EQ. Tiny inputs therefore
   behave predictably.
 
-The replay bit drives the re-stream path a looping caller hits: `reset()` frees
-the decoder memory and internal buffer, and the next `decode()` re-allocates and
-re-probes. It adds little line coverage; its value is exercising the
-free/realloc/decode ordering under ASan, which a single pass never does.
+The replay bit drives the re-stream path a looping caller hits: `reset()` keeps
+the decoder memory and internal buffer but reinitializes the codec state, and the
+next `decode()` re-probes. It adds little line coverage; its value is exercising
+decode on reused memory after a reset under ASan, which a single pass never does.
 
 The undersize-output stress passes a buffer one byte below the 1-frame minimum
 for the stream's channel count. After the header is parsed this is a

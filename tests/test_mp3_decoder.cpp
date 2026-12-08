@@ -725,7 +725,8 @@ static bool test_decode_accuracy() {
 static bool test_reset_reuse() {
     // Decode stream A, reset, decode a very different stream B (different rate,
     // channel count and MPEG version) on the same decoder; both must match a
-    // fresh decode bit for bit.
+    // fresh decode bit for bit. reset() keeps the decoder's memory and its
+    // equalizer preset, then decodes as a new decoder with that preset would.
     DecodeOutput ref_a = reference_decode("sine_stereo_44100.mp3");
     DecodeOutput ref_b = reference_decode("sine_mono_8000.mp3");
     CHECK(!ref_a.errored);
@@ -741,13 +742,28 @@ static bool test_reset_reuse() {
     CHECK(outputs_equal(ref_a, a));
 
     dec.reset();
-    CHECK(!dec.is_initialized());
+    CHECK(dec.is_initialized());
     CHECK_EQ(dec.get_sample_rate(), 0);
     CHECK_EQ(dec.get_channels(), 0);
     CHECK_EQ(dec.get_samples_per_frame(), 0);
+    CHECK_EQ(dec.get_layer(), 0);
 
     DecodeOutput b = decode_stream(dec, data_b.data(), data_b.size());
     CHECK(outputs_equal(ref_b, b));
+
+    // The preset survives a reset; stream A again with it matches a new decoder
+    // set to the same preset
+    Mp3Decoder dec_eq;
+    dec_eq.set_equalizer(micro_mp3::MP3_EQ_BASS_BOOST);
+    DecodeOutput ref_a_eq = decode_stream(dec_eq, data_a.data(), data_a.size());
+    CHECK(!ref_a_eq.errored);
+    CHECK(!outputs_equal(ref_a, ref_a_eq));
+
+    dec.set_equalizer(micro_mp3::MP3_EQ_BASS_BOOST);
+    dec.reset();
+    CHECK_EQ(dec.get_equalizer(), micro_mp3::MP3_EQ_BASS_BOOST);
+    DecodeOutput a_eq = decode_stream(dec, data_a.data(), data_a.size());
+    CHECK(outputs_equal(ref_a_eq, a_eq));
     return true;
 }
 

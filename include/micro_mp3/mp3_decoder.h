@@ -161,6 +161,10 @@ struct Mp3FrameInfo {
  *       allocation fails. If this occurs, the decoder remains in an uninitialized
  *       state, and subsequent calls will retry allocation.
  *
+ *       The allocations live until the decoder is destroyed: reset() keeps them
+ *       for the next stream, so moving from one track to the next causes no heap
+ *       churn. Destroy the decoder to free its memory.
+ *
  * Usage:
  * 1. Create decoder instance (constructor always succeeds)
  * 2. Call decode() with chunks of MP3 data
@@ -238,7 +242,7 @@ public:
     /// The decoder reports the actual channel count from the stream (1 or 2).
     Mp3Decoder();
 
-    /// @brief Destroy the decoder and free resources
+    /// @brief Destroy the decoder and free its memory
     ~Mp3Decoder();
 
     // Non-copyable, non-movable
@@ -379,7 +383,8 @@ public:
     }
 
     /// @brief Check if the decoder has been initialized
-    /// @return true if decoder memory is allocated and ready
+    /// @return true if decoder memory is allocated and ready (stays true
+    ///         across reset(), which keeps the memory)
     bool is_initialized() const {
         return this->initialized_;
     }
@@ -450,11 +455,23 @@ public:
         this->equalizer_ = eq;
     }
 
-    /// @brief Reset the decoder state
+    /// @brief Reset the decoder to its initial state, ready to decode a new stream
     ///
-    /// Resets all internal state, allowing the decoder to be reused for a new
-    /// stream. Frees all allocated memory. After calling reset(), the next
-    /// decode() call will re-allocate resources.
+    /// Clears all stream state: buffered input, pending output, the probed
+    /// stream format, gapless trim and tag-skip progress, and the codec's
+    /// inter-frame history. The next decode() probes the new stream and returns
+    /// MP3_STREAM_INFO_READY again.
+    ///
+    /// Allocated memory is kept: the decoder state and input buffer have fixed
+    /// sizes, so a decoder reused across tracks allocates them once and reset()
+    /// cannot fail. Only the destructor frees them.
+    ///
+    /// User configuration is preserved across the reset:
+    /// - The equalizer preset (set via set_equalizer())
+    ///
+    /// After this call the decoder decodes exactly as a freshly constructed
+    /// Mp3Decoder would, except that the preserved configuration above is
+    /// retained and is_initialized() stays true.
     void reset();
 
 private:
@@ -486,6 +503,13 @@ private:
     ///
     /// @return MP3_OK on success, MP3_ALLOCATION_FAILED on failure
     Mp3Result initialize();
+
+    /// @brief Initialize the OpenCore decoder state in the allocated memory
+    ///
+    /// Called on first initialization and by reset(). Clears all inter-frame
+    /// codec state (bit reservoir, IMDCT overlap, synthesis history, pending
+    /// output).
+    void init_codec();
 
     /// @brief Parse the first MP3 frame header to determine stream format
     ///

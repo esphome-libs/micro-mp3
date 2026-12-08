@@ -169,7 +169,7 @@ static void check_oracle(const Mp3Decoder& dec, Mp3Result result, size_t consume
 
 // One streaming pass: feed `payload` to `dec` in control-byte-sized chunks,
 // asserting the Tier 1 oracle on every decode. Factored out so it can run twice
-// across a reset() to exercise the re-stream path (free+realloc, re-probe) that
+// across a reset() to exercise the re-stream path (codec reinit, re-probe) that
 // a single pass misses. `pcm` is reused across passes.
 static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload,
                             const std::vector<uint8_t>& ctrl, const PassConfig& cfg,
@@ -380,7 +380,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     if (pcfg.replay) {
         // Replay the same payload across a reset() to drive the re-stream path
-        // (free + realloc of decoder memory, a second probe) under ASan.
+        // (decoder memory reused and reinitialized, a second probe) under ASan.
         dec.reset();
         run_decode_pass(dec, payload, ctrl, pcfg, pcm);
     }

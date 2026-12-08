@@ -111,8 +111,8 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `get_pending_samples()` | Decoded samples per channel not yet output (the unit of `samples_decoded`); nonzero only with a buffer smaller than an MP3 frame |
 | `set_equalizer(eq)` | Set equalizer preset; takes effect on next `decode()` call |
 | `get_equalizer()` | Current `Mp3Equalizer` preset |
-| `is_initialized()` | True once decoder memory has been allocated |
-| `reset()` | Free all state; next `decode()` call re-initializes |
+| `is_initialized()` | True once decoder memory has been allocated (stays true across `reset()`) |
+| `reset()` | Reset stream state for decoding a new stream; keeps allocated memory and the equalizer preset, so the next stream allocates nothing |
 
 ### Result Codes (`Mp3Result`)
 
@@ -260,7 +260,7 @@ Each stream decodes on a single thread. Running a second stream on the other cor
 | Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II) |
 | PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) recommended, down to 4 bytes for stereo (see [Small Output Buffers](#small-output-buffers)) |
 
-Total internal allocation: ~22.8KB (decoder state + input buffer). The PCM output buffer is caller-owned.
+Total internal allocation: ~22.8KB (decoder state + input buffer), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
 
 ## Testing
 

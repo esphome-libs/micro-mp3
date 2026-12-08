@@ -209,7 +209,8 @@ Mp3Decoder::Mp3Decoder() {
 }
 
 Mp3Decoder::~Mp3Decoder() {
-    this->reset();
+    mp3_free(this->decoder_memory_);
+    mp3_free(this->input_buffer_);
 }
 
 // ============================================================================
@@ -524,13 +525,12 @@ size_t Mp3Decoder::get_samples_per_frame() const {
 // ============================================================================
 
 void Mp3Decoder::reset() {
-    if (this->decoder_memory_) {
-        mp3_free(this->decoder_memory_);
-        this->decoder_memory_ = nullptr;
-    }
-    if (this->input_buffer_) {
-        mp3_free(this->input_buffer_);
-        this->input_buffer_ = nullptr;
+    // Keep the decoder state and input buffer (both fixed size) for the next
+    // stream; only the destructor frees them. pvmp3_InitDecoder() clears every
+    // piece of codec state that carries from one frame to the next, so the
+    // reused memory decodes exactly as a fresh allocation would.
+    if (this->initialized_) {
+        this->init_codec();
     }
 
     this->input_buffer_fill_ = 0;
@@ -549,10 +549,9 @@ void Mp3Decoder::reset() {
     this->version_ = MP3_MPEG1;
     this->layer_ = 0;
     this->end_trim_active_ = false;
-    this->initialized_ = false;
     this->probe_done_ = false;
     this->vbr_header_checked_ = false;
-    this->equalizer_ = MP3_EQ_FLAT;
+    // equalizer_ is user configuration and is intentionally kept
 }
 
 // ============================================================================
@@ -560,19 +559,29 @@ void Mp3Decoder::reset() {
 // ============================================================================
 
 Mp3Result Mp3Decoder::initialize() {
-    uint32_t mem_req = pvmp3_decoderMemRequirements();
-    this->decoder_memory_ = mp3_malloc(mem_req);
+    // A buffer allocated by an earlier call that failed on the other is kept,
+    // so a retry allocates only what is missing
     if (!this->decoder_memory_) {
-        return MP3_ALLOCATION_FAILED;
+        this->decoder_memory_ = mp3_malloc(pvmp3_decoderMemRequirements());
+        if (!this->decoder_memory_) {
+            return MP3_ALLOCATION_FAILED;
+        }
     }
-
-    this->input_buffer_ = static_cast<uint8_t*>(mp3_malloc(MP3_INPUT_BUFFER_SIZE));
     if (!this->input_buffer_) {
-        this->reset();
-        return MP3_ALLOCATION_FAILED;
+        this->input_buffer_ = static_cast<uint8_t*>(mp3_malloc(MP3_INPUT_BUFFER_SIZE));
+        if (!this->input_buffer_) {
+            return MP3_ALLOCATION_FAILED;
+        }
     }
 
-    // Set up the external configuration struct for initialization
+    // The wrapper's stream state is already clean: nothing changes it before the
+    // decoder is initialized, and reset() clears it
+    this->init_codec();
+    this->initialized_ = true;
+    return MP3_OK;
+}
+
+void Mp3Decoder::init_codec() {
     tPVMP3DecoderExternal ext;
     std::memset(&ext, 0, sizeof(ext));
 
@@ -585,26 +594,6 @@ Mp3Result Mp3Decoder::initialize() {
     ext.outputFrameSize = 0;
 
     pvmp3_InitDecoder(&ext, this->decoder_memory_);
-
-    this->input_buffer_fill_ = 0;
-    this->pending_steps_ = 0;
-    this->staged_begin_ = 0;
-    this->staged_end_ = 0;
-    this->pending_tag_ = PendingTag::NONE;
-    this->tag_skip_remaining_ = 0;
-    this->start_skip_remaining_ = 0;
-    this->output_samples_remaining_ = 0;
-    this->initialized_ = true;
-    this->probe_done_ = false;
-    this->sample_rate_ = 0;
-    this->bitrate_ = 0;
-    this->output_channels_ = 0;
-    this->version_ = MP3_MPEG1;
-    this->layer_ = 0;
-    this->end_trim_active_ = false;
-    this->vbr_header_checked_ = false;
-
-    return MP3_OK;
 }
 
 Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& bytes_consumed) {
