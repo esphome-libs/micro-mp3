@@ -86,10 +86,9 @@ endfunction()
 function(mp3_configure_esp_idf COMPONENT_LIB COMPONENT_DIR)
     set(MP3_SOURCE_DIR "${_MP3_OPENCORE_DIR}")
 
-    # Private include directories (internal headers)
-    target_include_directories(${COMPONENT_LIB} PRIVATE
-        "${MP3_SOURCE_DIR}"
-    )
+    # No private include directory: the wrapper includes the OpenCore headers
+    # by path relative to itself, and the OpenCore sources include only
+    # headers from their own directory.
 
     # Memory placement via Kconfig
     if(CONFIG_MICRO_MP3_PREFER_PSRAM)

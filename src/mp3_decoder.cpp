@@ -16,12 +16,14 @@
  * Implementation of Mp3Decoder class
  */
 
-#include "micro_mp3/mp3_decoder.h"
+// Paths are relative to this file so it compiles with no include directories
+// configured, e.g. under build systems that only add src/ to the search path.
+#include "../include/micro_mp3/mp3_decoder.h"
 
-#include "pvmp3_audio_type_defs.h"
-#include "pvmp3_dec_defs.h"
-#include "pvmp3_framedecoder.h"
-#include "pvmp3decoder_api.h"
+#include "opencore-mp3dec/pvmp3_audio_type_defs.h"
+#include "opencore-mp3dec/pvmp3_dec_defs.h"
+#include "opencore-mp3dec/pvmp3_framedecoder.h"
+#include "opencore-mp3dec/pvmp3decoder_api.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"

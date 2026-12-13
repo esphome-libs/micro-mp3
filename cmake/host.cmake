@@ -7,9 +7,6 @@ if(__mp3_host_defined)
 endif()
 set(__mp3_host_defined TRUE)
 
-# Capture path at include-time (CMAKE_CURRENT_LIST_DIR in functions resolves to caller)
-get_filename_component(_MP3_OPENCORE_DIR "${CMAKE_CURRENT_LIST_DIR}/../src/opencore-mp3dec" ABSOLUTE)
-
 # ==============================================================================
 # mp3_configure_host
 # ==============================================================================
@@ -27,19 +24,12 @@ get_filename_component(_MP3_OPENCORE_DIR "${CMAKE_CURRENT_LIST_DIR}/../src/openc
 #   SOURCE_DIR     - The source directory path (CMAKE_CURRENT_SOURCE_DIR)
 # ==============================================================================
 function(mp3_configure_host TARGET SOURCE_DIR)
-    set(MP3_SOURCE_DIR "${_MP3_OPENCORE_DIR}")
+    # No private include directory: the wrapper includes the OpenCore headers
+    # by path relative to itself, and the OpenCore sources include only
+    # headers from their own directory. The OpenCore headers therefore never
+    # reach consumers' include path (matches esp-idf.cmake).
 
-    # Private include directories (internal headers). The forked OpenCore
-    # headers are SYSTEM so first-party C++ that includes them doesn't inherit
-    # their warnings (e.g. C-style casts) -- the header-side counterpart of
-    # the -w suppression below.
-    target_include_directories(${TARGET} SYSTEM PRIVATE
-        "${MP3_SOURCE_DIR}"
-    )
-
-    # Public include directories (API headers only). The internal OpenCore
-    # headers stay PRIVATE above so they don't leak onto consumers' include
-    # path (matches the ESP-IDF path in esp-idf.cmake).
+    # Public include directories (API headers only).
     target_include_directories(${TARGET} PUBLIC
         "${SOURCE_DIR}/include"
     )
