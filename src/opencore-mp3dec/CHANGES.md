@@ -86,7 +86,8 @@ show no such gain.
 ### `pvmp3_framedecoder.cpp`
 
 A side-info bounds guard in `pvmp3_framedecoder()`, a fix in the muted-frame
-recovery path, plus two fixes in `fillMainDataBuf()`:
+recovery path, two fixes in `fillMainDataBuf()`, and a full state clear in
+`pvmp3_InitDecoder()`:
 
 1. Before `pvmp3_get_side_info()` runs, the frame is rejected (with
    `NO_ENOUGH_MAIN_DATA_ERROR`) unless the input buffer can hold the 4-byte
@@ -134,6 +135,15 @@ recovery path, plus two fixes in `fillMainDataBuf()`:
    next frame fades in from clean filterbank state. The ungated
    `l3-nonstandard-compl-sideinfo-*` conformance vectors improve with this
    change; the gated set is unaffected.
+5. `pvmp3_InitDecoder()` zeroes the whole `tmp3dec_file` before setting it up,
+   as AOSP's copy of this decoder does. Upstream cleared only `num_channels`,
+   `mainDataStream.offset` and `mainDataBuffer` itself, then relied on
+   `pvmp3_resetDecoder()` for the per-channel history, leaving the rest of the
+   state as the allocation left it (the wrapper allocates it with plain
+   `malloc`). No read of an uninitialized field is known; AddressSanitizer
+   cannot see one, which is why this is a blanket clear rather than a targeted
+   fix. It runs once per stream (on the first `decode()` and on `reset()`),
+   not per frame, and decoded output is unchanged.
 
 ### `pvmp3_dec_defs.h`
 
