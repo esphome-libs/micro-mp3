@@ -227,25 +227,29 @@ jobs:
   # target with its sdkconfig inside (ESP-IDF adds the target's sdkconfig.defaults.<target>).
   # One job per build, so the builds run in parallel. A build named <target>_layer12 also turns
   # on the optional Layer I and II decoding.
+  #
+  # ESP-IDF compiles every component with -Werror, so a warning a newer IDF toolchain or header
+  # raises in the OpenCore sources breaks consumers' builds. The ESP-IDF 6.x entries catch that here.
   esp-idf:
-    name: ESP-IDF Build (${{ matrix.example }}, ${{ matrix.build }})
+    name: ESP-IDF ${{ matrix.idf }} Build (${{ matrix.example }}, ${{ matrix.build }})
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    # Keep the version in the ccache key below in step with this image.
-    container: espressif/idf:v5.5.6
+    container: espressif/idf:${{ matrix.idf }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { example: decode_benchmark, build: esp32 }
-          - { example: decode_benchmark, build: esp32s3 }
-          - { example: decode_benchmark, build: esp32p4 }
-          - { example: decode_benchmark, build: esp32s3_layer12 }
+          - { idf: v5.5.6, example: decode_benchmark, build: esp32 }
+          - { idf: v5.5.6, example: decode_benchmark, build: esp32s3 }
+          - { idf: v5.5.6, example: decode_benchmark, build: esp32p4 }
+          - { idf: v5.5.6, example: decode_benchmark, build: esp32s3_layer12 }
+          - { idf: v6.1.1, example: decode_benchmark, build: esp32 }
+          - { idf: v6.1.1, example: decode_benchmark, build: esp32s3_layer12 }
     env:
       # Relative to the workspace, so the cache action and the build agree on it: inside a job
       # container, github.workspace names the host's path rather than the container's.
       CCACHE_REL_DIR: .ccache
-      CCACHE_KEY_PREFIX: ccache-idf-v5.5.6-${{ matrix.example }}-${{ matrix.build }}-
+      CCACHE_KEY_PREFIX: ccache-idf-${{ matrix.idf }}-${{ matrix.example }}-${{ matrix.build }}-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
