@@ -902,17 +902,19 @@ void pvmp3_InitDecoder(tPVMP3DecoderExternal *pExt,
 
     pVars = (tmp3dec_file *)pMem;
 
-    pVars->num_channels = 0;
+    /*
+     *  microMP3 FIX: zero the whole decoder state, as AOSP does, instead of
+     *  the few fields upstream cleared here. The memory comes from plain
+     *  malloc, so any field the decoder reads before writing would otherwise
+     *  hold whatever the allocation held. This also covers num_channels,
+     *  mainDataStream.offset and mainDataBuffer, which upstream cleared one
+     *  by one.
+     */
+    pv_memset(pVars, 0, sizeof(*pVars));
 
     pExt->totalNumberOfBitsUsed = 0;
     pExt->inputBufferCurrentLength = 0;
     pExt->inputBufferUsedLength    = 0;
-
-    pVars->mainDataStream.offset = 0;
-
-    pv_memset((void*)pVars->mainDataBuffer,
-              0,
-              BUFSIZE*sizeof(*pVars->mainDataBuffer));
 
 
     pVars->inputStream.pBuffer = pExt->pInputBuffer;
