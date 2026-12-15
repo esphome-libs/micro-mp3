@@ -178,7 +178,7 @@ while (true) {
 }
 ```
 
-A call that consumes and outputs nothing (returning `MP3_OK` or `MP3_NEED_MORE_DATA`) always means the decoder can go no further without more input, so that is the loop's stop condition while streaming too. With a buffer of `MP3_MIN_OUTPUT_BUFFER_BYTES` nothing is ever pending, so the end-of-input calls only matter for a frame held back by a format change. Gapless trimming applies across the calls: `get_pending_samples()` excludes the samples it will drop.
+A call that consumes and outputs nothing (returning `MP3_OK` or `MP3_NEED_MORE_DATA`) always means the decoder can go no further without more input, so that is the loop's stop condition while streaming too. With a buffer of `MP3_MIN_OUTPUT_BUFFER_BYTES` nothing is ever pending, so the end-of-input calls only matter for a one-frame input or a frame held back by a format change. Gapless trimming applies across the calls: `get_pending_samples()` excludes the samples it will drop.
 
 ### Equalizer Presets (`Mp3Equalizer`)
 
