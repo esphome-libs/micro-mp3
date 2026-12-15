@@ -1170,6 +1170,25 @@ static bool test_sideinfo_overread_guard() {
     CHECK_EQ(out.channels, 2);
     CHECK(out.decode_errors >= 1);
     CHECK(out.pcm.empty());
+
+    // Two such frames fed in pieces: the first is confirmed by the second's
+    // header and decoded from the internal buffer, with those 4 bytes after it.
+    // OpenCore must still see only the frame, so the result matches the
+    // whole-input (direct) decode.
+    std::vector<uint8_t> two = data;
+    two.insert(two.end(), data.begin(), data.end());
+    Mp3Decoder whole_dec;
+    const DecodeOutput whole = decode_stream(whole_dec, two.data(), two.size());
+    CHECK(!whole.errored);
+    CHECK_EQ(whole.decode_errors, 2);
+    CHECK(whole.pcm.empty());
+    for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(20)}) {
+        Mp3Decoder chunked_dec;
+        const DecodeOutput chunked = decode_stream(chunked_dec, two.data(), two.size(), chunk);
+        CHECK(!chunked.errored);
+        CHECK_EQ(chunked.decode_errors, whole.decode_errors);
+        CHECK(chunked.pcm.empty());
+    }
     return true;
 }
 

@@ -126,6 +126,13 @@ constexpr bool is_sync_pair(uint8_t byte0, uint8_t byte1) {
     return byte0 == MP3_SYNC_BYTE0 && (byte1 & MP3_SYNC_BYTE1_MASK) == MP3_SYNC_BYTE1_MASK;
 }
 
+// True when two headers describe the same stream format: layer, MPEG version,
+// sample rate and channel count. Bitrate and frame length may differ.
+constexpr bool same_format(const Mp3FrameInfo& a, const Mp3FrameInfo& b) {
+    return a.layer == b.layer && a.version == b.version && a.sample_rate == b.sample_rate &&
+           a.channels == b.channels;
+}
+
 // Largest tag accepted mid-stream (after the first frame was probed).
 // Leading ID3v2 tags keep the full 256 MB the syncsafe size field can
 // express, but a mid-stream magic match can also be desynced garbage whose
@@ -694,14 +701,12 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
     }
 
     if (info.frame_length < 0) {
-        // Invalid header at current position -- skip one byte to resync
+        // Invalid header at current position -- resync. Buffered bytes jump to
+        // the next sync candidate in one shift: a rejected candidate can leave
+        // a whole frame buffered, and shifting it one byte per step would copy
+        // about a megabyte.
         if (this->input_buffer_fill_ > 0) {
-            // Shift buffered data past the invalid byte
-            size_t remaining = this->input_buffer_fill_ - 1;
-            if (remaining > 0) {
-                std::memmove(this->input_buffer_, this->input_buffer_ + 1, remaining);
-            }
-            this->input_buffer_fill_ = remaining;
+            this->resync_buffer();
         } else {
             bytes_consumed = 1;
         }
@@ -1113,8 +1118,7 @@ bool Mp3Decoder::detect_format_change(const Mp3FrameInfo& info) {
     if (info.frame_length <= 0) {
         return false;
     }
-    if (info.sample_rate == this->sample_rate_ && info.channels == this->output_channels_ &&
-        info.version == this->version_ && info.layer == this->layer_) {
+    if (same_format(info, this->current_format())) {
         return false;
     }
     // Adopt the new format so the accessors report it; the caller re-reads them
@@ -1143,20 +1147,28 @@ bool Mp3Decoder::detect_format_change(const Mp3FrameInfo& info) {
 
 bool Mp3Decoder::needs_confirmation(const Mp3FrameInfo& info) const {
     // A stream's first header, or one that would change the stream's format
-    return !this->probe_done_ || info.layer != this->layer_ || info.version != this->version_ ||
-           info.sample_rate != this->sample_rate_ || info.channels != this->output_channels_;
+    return !this->probe_done_ || !same_format(info, this->current_format());
+}
+
+Mp3FrameInfo Mp3Decoder::current_format() const {
+    Mp3FrameInfo info{};
+    info.sample_rate = this->sample_rate_;
+    info.bitrate_kbps = this->bitrate_;
+    info.channels = this->output_channels_;
+    info.version = this->version_;
+    info.layer = this->layer_;
+    return info;
 }
 
 bool Mp3Decoder::holds_current_stream_frame() const {
     // Look past the buffer's first byte for a header of the current stream
     // whose whole frame is buffered and is confirmed by what follows it (the
     // next header, a tag, or the end of the buffered bytes)
+    const Mp3FrameInfo current = this->current_format();
     for (size_t off = 1; off + FRAME_CONFIRM_BYTES <= this->input_buffer_fill_; off++) {
         const Mp3FrameInfo info = Mp3Decoder::parse_mp3_frame_header(
             this->input_buffer_ + off, this->input_buffer_fill_ - off);
-        if (info.frame_length <= 0 || info.layer != this->layer_ ||
-            info.version != this->version_ || info.sample_rate != this->sample_rate_ ||
-            info.channels != this->output_channels_) {
+        if (info.frame_length <= 0 || !same_format(info, current)) {
             continue;
         }
         const size_t end = off + static_cast<size_t>(info.frame_length);
@@ -1222,8 +1234,7 @@ bool Mp3Decoder::confirms_frame(const uint8_t* next, const Mp3FrameInfo& info) {
         return true;
     }
     const Mp3FrameInfo n = Mp3Decoder::parse_mp3_frame_header(next, FRAME_CONFIRM_BYTES);
-    return n.frame_length > 0 && n.layer == info.layer && n.version == info.version &&
-           n.sample_rate == info.sample_rate && n.channels == info.channels;
+    return n.frame_length > 0 && same_format(n, info);
 }
 
 void Mp3Decoder::resync_buffer() {
@@ -1529,8 +1540,10 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
         return MP3_STREAM_INFO_CHANGED;
     }
 
+    // Bound OpenCore to the frame, as decode_direct() does: bytes buffered after
+    // it (the 4 that confirmed its header) must not change how it decodes.
     ext.pInputBuffer = this->input_buffer_;
-    ext.inputBufferCurrentLength = static_cast<int32>(this->input_buffer_fill_);
+    ext.inputBufferCurrentLength = static_cast<int32>(this->expected_frame_length_);
     ext.inputBufferMaxLength = static_cast<int32>(MP3_INPUT_BUFFER_SIZE);
 
     ERROR_CODE status = pvmp3_framedecoder(&ext, this->decoder_memory_);

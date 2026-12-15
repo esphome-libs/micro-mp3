@@ -619,6 +619,12 @@ private:
     /// @return true if the header needs confirmation before it is used
     bool needs_confirmation(const Mp3FrameInfo& info) const;
 
+    /// @brief The current stream's format as a header would describe it
+    ///
+    /// @return sample rate, bitrate, channel count, MPEG version and layer of
+    ///         the current stream, with frame_length 0
+    Mp3FrameInfo current_format() const;
+
     /// @brief Check that the 4 bytes after a frame confirm its header
     ///
     /// They confirm it when they are a header of the same layer, MPEG version,
