@@ -1148,10 +1148,11 @@ static bool test_corrupt_frame_recovery() {
 
 // An 8 kbps MPEG2 stereo frame at 24 kHz is 24 bytes, but its header (4) + CRC
 // (2) + side info (17) leave no room for getNbits()'s 4-byte prefetch, which
-// reads 2 bytes past the frame. Sizing data to exactly the frame puts it at the
-// end of its allocation, so the full-buffer (direct, zero-copy) decode trips
-// ASan if the bounds guard in pvmp3_framedecoder() is ever removed. Reproducer:
-// tests/fuzz/crashes/sideinfo-overread-decode_direct.bin.
+// reads 2 bytes past the frame. Two such frames in a buffer of exactly their
+// size: the probe confirms the first with the second's header in place, and the
+// second, at the very end of the allocation, is decoded zero-copy by the direct
+// path, which trips ASan if the bounds guard in pvmp3_framedecoder() is ever
+// removed. Reproducer: tests/fuzz/crashes/sideinfo-overread-decode_direct.bin.
 static bool test_sideinfo_overread_guard() {
     // FF F2: sync, MPEG2, Layer III, protection bit clear (CRC present).
     // 14: bitrate_index 1 (8 kbps), samplerate_index 1 (24 kHz), no padding.
@@ -1160,28 +1161,24 @@ static bool test_sideinfo_overread_guard() {
     data.resize(24, 0x00);  // CRC, side info, one main-data byte
     CHECK_EQ(frame_length_at(data.data(), data.size()), 24);
 
-    Mp3Decoder dec;
-    DecodeOutput out = decode_stream(dec, data.data(), data.size());
-
-    // The header probes fine; the frame is skipped as a recoverable error.
-    CHECK(!out.errored);
-    CHECK(out.header_ready);
-    CHECK_EQ(out.sample_rate, 24000);
-    CHECK_EQ(out.channels, 2);
-    CHECK(out.decode_errors >= 1);
-    CHECK(out.pcm.empty());
-
-    // Two such frames fed in pieces: the first is confirmed by the second's
-    // header and decoded from the internal buffer, with those 4 bytes after it.
-    // OpenCore must still see only the frame, so the result matches the
-    // whole-input (direct) decode.
     std::vector<uint8_t> two = data;
     two.insert(two.end(), data.begin(), data.end());
+    std::unique_ptr<uint8_t[]> exact(new uint8_t[two.size()]);
+    std::memcpy(exact.get(), two.data(), two.size());
     Mp3Decoder whole_dec;
-    const DecodeOutput whole = decode_stream(whole_dec, two.data(), two.size());
+    const DecodeOutput whole = decode_stream(whole_dec, exact.get(), two.size());
+
+    // The header probes fine; both frames are skipped as recoverable errors.
     CHECK(!whole.errored);
+    CHECK(whole.header_ready);
+    CHECK_EQ(whole.sample_rate, 24000);
+    CHECK_EQ(whole.channels, 2);
     CHECK_EQ(whole.decode_errors, 2);
     CHECK(whole.pcm.empty());
+
+    // The same two frames fed in pieces: the first is confirmed by the second's
+    // header and decoded from the internal buffer, with those 4 bytes after it.
+    // OpenCore must still see only the frame, so the result matches.
     for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(20)}) {
         Mp3Decoder chunked_dec;
         const DecodeOutput chunked = decode_stream(chunked_dec, two.data(), two.size(), chunk);
@@ -1189,6 +1186,15 @@ static bool test_sideinfo_overread_guard() {
         CHECK_EQ(chunked.decode_errors, whole.decode_errors);
         CHECK(chunked.pcm.empty());
     }
+
+    // One frame alone has nothing after it to confirm its header, so it is
+    // reported at the end of the input and decoded from the internal buffer.
+    Mp3Decoder dec;
+    const DecodeOutput out = decode_stream(dec, data.data(), data.size());
+    CHECK(!out.errored);
+    CHECK(out.header_ready);
+    CHECK_EQ(out.decode_errors, 1);
+    CHECK(out.pcm.empty());
     return true;
 }
 
