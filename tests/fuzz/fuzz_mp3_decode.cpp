@@ -249,7 +249,7 @@ static void run_decode_pass(Mp3Decoder& dec, const std::vector<uint8_t>& payload
 
         if (result == micro_mp3::MP3_STREAM_INFO_READY) {
             header_ready = true;
-            off += consumed;  // 0 (fast path) or <= 3 (slow path)
+            off += consumed;  // 0: the probe call consumes nothing
             iterations++;
             continue;
         }

@@ -872,8 +872,10 @@ Mp3FrameInfo Mp3Decoder::parse_mp3_frame_header(const uint8_t* data, size_t len)
             static_cast<int32_t>((BYTES_PER_BPS_HZ_HALF * bps) / info.sample_rate + padding);
     }
 
-    // Sanity: minimum frame is 4 bytes (header), maximum is bounded by buffer size
-    if (frame_length < 4 || static_cast<size_t>(frame_length) > MP3_INPUT_BUFFER_SIZE) {
+    // Sanity: minimum frame is 4 bytes (header). The buffer must hold the
+    // largest frame plus the bytes that confirm it (see needs_confirmation()).
+    if (frame_length < 4 ||
+        static_cast<size_t>(frame_length) + FRAME_CONFIRM_BYTES > MP3_INPUT_BUFFER_SIZE) {
         info.frame_length = -1;
         return info;
     }

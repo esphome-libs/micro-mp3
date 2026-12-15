@@ -113,7 +113,8 @@ static constexpr size_t MP3_MAX_OUTPUT_CHANNELS = 2;
 static constexpr size_t MP3_MIN_OUTPUT_BUFFER_BYTES =
     MP3_MAX_SAMPLES_PER_FRAME * MP3_MAX_OUTPUT_CHANNELS * sizeof(int16_t);  // 4608
 
-/// Internal input buffer size, large enough for the maximum frame. Layer III
+/// Internal input buffer size, large enough for the maximum frame plus the 4
+/// bytes after it that confirm its header. Layer III
 /// peaks at 1441 bytes, from the highest bitrate at the lowest sample rate:
 ///   MPEG1:   144 * 320kbps / 32kHz  + 1 = 1441  (32kHz is the lowest MPEG1 rate)
 ///   MPEG2.5:  72 * 160kbps /  8kHz  + 1 = 1441  ( 8kHz is the lowest MPEG2.5 rate)
@@ -282,12 +283,14 @@ public:
     /// stops as soon as its input runs out loses the end of the last frame. Also
     /// call again after MP3_STREAM_INFO_READY or MP3_STREAM_INFO_CHANGED even with
     /// no input left: a frame that changes the format is held back undecoded, and
-    /// get_pending_samples() does not count it. A call that consumes and outputs
+    /// get_pending_samples() does not count it. A one-frame input is reported
+    /// only by a call with no input, since nothing after its frame confirms its
+    /// header. A call that consumes and outputs
     /// nothing (returning MP3_OK or MP3_NEED_MORE_DATA) always means the decoder
     /// can go no further without more input, so it is the stop condition while
     /// streaming too. With a buffer of MP3_MIN_OUTPUT_BUFFER_BYTES nothing is ever
-    /// pending, so the end-of-input calls only matter for a frame held back by a
-    /// format change.
+    /// pending, so the end-of-input calls only matter for a one-frame input or a
+    /// frame held back by a format change.
     ///
     /// @param input Pointer to input MP3 data (may be nullptr only when input_len is 0)
     /// @param input_len Number of bytes available in input

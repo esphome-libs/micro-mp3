@@ -585,7 +585,7 @@ static bool test_stream_info_contract() {
 
         CHECK(out.header_ready);
         CHECK_EQ(out.info_ready_events, 1);             // Reported exactly once
-        CHECK(out.info_bytes_consumed <= 3);            // Probe doesn't drain the frame body
+        CHECK_EQ(out.info_bytes_consumed, 0);           // The probe call consumes nothing
         CHECK_EQ(out.sample_rate, fx.sample_rate);
         CHECK_EQ(out.channels, fx.channels);
         CHECK_EQ(out.version, fx.version);
