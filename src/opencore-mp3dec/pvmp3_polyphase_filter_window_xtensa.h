@@ -10,9 +10,13 @@
  *
  * ESP32s before revision 3 can lose a store to PSRAM when an interrupt lands
  * during the cache line fill. With CONFIG_SPIRAM_CACHE_WORKAROUND, ESP-IDF
- * compiles everything with -mfix-esp32-psram-cache-issue so GCC inserts the
- * fix after such stores; hand-written assembly gets no such help, and outPcm
- * can be in PSRAM, so that configuration keeps the C version too.
+ * compiles everything with -mfix-esp32-psram-cache-issue so GCC fences such
+ * stores; hand-written assembly gets no fence. The kernel stores to outPcm and
+ * to its stack frame, so in that configuration (PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+ * the assembly is named pvmp3_polyphase_filter_window_xtensa and
+ * pvmp3_polyphase_filter_window.cpp defines pvmp3_polyphase_filter_window()
+ * as a check that runs it only when outPcm and the stack are both in internal
+ * RAM, and the C version otherwise.
  *
  * Define MICRO_MP3_NO_ASM (for C, C++ and assembly alike) to force the C
  * version.
@@ -27,9 +31,11 @@
 #endif
 #endif
 #include <xtensa/config/core-isa.h>
-#if XCHAL_HAVE_MUL32_HIGH && XCHAL_HAVE_CLAMPS && XCHAL_HAVE_LOOPS && XCHAL_HAVE_DENSITY && \
-    !defined(CONFIG_SPIRAM_CACHE_WORKAROUND)
+#if XCHAL_HAVE_MUL32_HIGH && XCHAL_HAVE_CLAMPS && XCHAL_HAVE_LOOPS && XCHAL_HAVE_DENSITY
 #define PVMP3_POLYPHASE_WINDOW_XTENSA 1
+#if defined(CONFIG_SPIRAM_CACHE_WORKAROUND)
+#define PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD 1
+#endif
 #endif
 #endif
 

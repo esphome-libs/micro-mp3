@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Build the Xtensa window test and run it under Espressif's QEMU.
+
+Usage: run_qemu.py esp32|esp32s3|esp32_psram [--skip-build]
+
+Needs an ESP-IDF environment (idf.py, esptool.py) and qemu-system-xtensa
+(python $IDF_PATH/tools/idf_tools.py install qemu-xtensa). Exits 0 only when
+the firmware prints XTENSA_WINDOW_PASS.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TIMEOUT_S = 600
+
+CONFIGS = {
+    "esp32": ("esp32", ["sdkconfig.defaults"], "esp32"),
+    "esp32s3": ("esp32s3", ["sdkconfig.defaults"], "esp32s3"),
+    "esp32_psram": ("esp32", ["sdkconfig.defaults", "psram.defaults"], "esp32"),
+}
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or sys.argv[1] not in CONFIGS:
+        print(__doc__)
+        return 2
+    name = sys.argv[1]
+    target, defaults, machine = CONFIGS[name]
+    build = HERE / "build" / name
+
+    if "--skip-build" not in sys.argv:
+        subprocess.run(
+            [
+                "idf.py",
+                "-B", str(build),
+                f"-DSDKCONFIG={build / 'sdkconfig'}",
+                f"-DSDKCONFIG_DEFAULTS={';'.join(str(HERE / d) for d in defaults)}",
+                "set-target", target, "build",
+            ],
+            cwd=HERE,
+            check=True,
+        )
+    subprocess.run(
+        ["esptool.py", "--chip", target, "merge_bin", "--fill-flash-size", "4MB",
+         "-o", "qemu_flash.bin", "@flash_args"],
+        cwd=build,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+
+    qemu = shutil.which("qemu-system-xtensa")
+    if qemu is None:
+        print("qemu-system-xtensa not found; install it with idf_tools.py install qemu-xtensa")
+        return 2
+    cmd = [qemu, "-nographic", "-machine", machine,
+           "-drive", f"file={build / 'qemu_flash.bin'},if=mtd,format=raw"]
+    if name.endswith("_psram"):
+        cmd += ["-m", "4M"]  # Espressif's QEMU emulates PSRAM of this size
+
+    result = 1
+    deadline = time.time() + TIMEOUT_S
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace")
+    try:
+        assert proc.stdout is not None
+        os.set_blocking(proc.stdout.fileno(), True)
+        for line in proc.stdout:
+            line = line.rstrip()
+            print(line, flush=True)
+            if "XTENSA_WINDOW_PASS" in line:
+                result = 0
+                break
+            if "XTENSA_WINDOW_FAIL" in line or "Guru Meditation" in line or "abort()" in line:
+                break
+            if time.time() > deadline:
+                print(f"timed out after {TIMEOUT_S} s")
+                break
+    finally:
+        proc.kill()
+        proc.wait()
+    print(f"{name}: {'PASS' if result == 0 else 'FAIL'}")
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

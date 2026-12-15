@@ -19,6 +19,7 @@ host_examples/mp3_to_wav/   # mp3_to_wav CLI decoder
 tests/                      # Mp3Decoder unit tests (ctest; fixtures in tests/data/)
 tests/fuzz/                 # libFuzzer harness (self-contained CMake project, not part of ctest)
 tests/conformance/          # ISO 11172-4/13818-4 Layer I/II/III accuracy gate (self-contained CMake project, not part of ctest)
+tests/xtensa_window/        # ESP-IDF test of the Xtensa polyphase window vs the C version, run under QEMU in CI (run_qemu.py)
 script/clang-tidy.sh        # Lint wrapper (uses the mp3_to_wav build's compile_commands.json)
 ```
 

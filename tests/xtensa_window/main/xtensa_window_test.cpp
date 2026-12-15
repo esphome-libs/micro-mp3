@@ -1,0 +1,211 @@
+// Copyright 2026 Kevin Ahrendt
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/* Checks the decoder's pvmp3_polyphase_filter_window(), the Xtensa assembly on
+ * the ESP32 and ESP32-S3, against the C version compiled from the same source
+ * file with the assembly turned off (see CMakeLists.txt).
+ *
+ * 1. Random synthesis buffers, mono and stereo, at four input levels: full
+ *    range (the sums wrap), large (outputs saturate), music level, and all
+ *    INT32_MIN/INT32_MAX. Every output sample and the untouched samples
+ *    around them must match.
+ * 2. With PSRAM, the same with the output buffer in PSRAM, which under the
+ *    ESP32 PSRAM cache workaround takes the C fallback.
+ * 3. Whole decodes through Mp3Decoder: a 4608-byte output buffer and a
+ *    one-sample buffer (output staged through pvmp3_stepBuffer()) must give
+ *    byte-identical PCM.
+ *
+ * Prints XTENSA_WINDOW_PASS or XTENSA_WINDOW_FAIL as its last line.
+ */
+
+#include "micro_mp3/mp3_decoder.h"
+#include "pvmp3_polyphase_filter_window_xtensa.h"
+
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+extern "C" void pvmp3_polyphase_filter_window(int32_t* synth_buffer, int16_t* outPcm,
+                                              int32_t numChannels);
+extern "C" void ref_polyphase_filter_window(int32_t* synth_buffer, int16_t* outPcm,
+                                            int32_t numChannels);
+
+extern const uint8_t stereo_start[] asm("_binary_sine_stereo_44100_mp3_start");
+extern const uint8_t stereo_end[] asm("_binary_sine_stereo_44100_mp3_end");
+extern const uint8_t mono_start[] asm("_binary_sine_mono_44100_mp3_start");
+extern const uint8_t mono_end[] asm("_binary_sine_mono_44100_mp3_end");
+
+namespace {
+
+constexpr int ITERATIONS = 20000;
+// The window reads synth_buffer[0..511] and writes outPcm[0..32 * nch]
+constexpr int SYNTH_WORDS = 512;
+constexpr int OUT_SAMPLES = 72;
+
+uint32_t rng_state = 0x12345678;
+
+uint32_t rng() {
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 17;
+    rng_state ^= rng_state << 5;
+    return rng_state;
+}
+
+void fill(int32_t* synth, int mode) {
+    for (int i = 0; i < SYNTH_WORDS; i++) {
+        const auto v = static_cast<int32_t>(rng());
+        switch (mode) {
+            case 0:
+                synth[i] = v;
+                break;
+            case 1:
+                synth[i] = v >> 4;
+                break;
+            case 2:
+                synth[i] = v >> 9;
+                break;
+            default:
+                synth[i] = (rng() & 1) ? INT32_MAX : INT32_MIN;
+                break;
+        }
+    }
+}
+
+// Runs both windows on random buffers; out is where the kernel writes
+int check_kernel(int32_t* synth, int16_t* out, const char* where) {
+    int16_t ref[OUT_SAMPLES];
+    int mismatches = 0;
+    for (int iter = 0; iter < ITERATIONS; iter++) {
+        const int mode = iter & 3;
+        const int32_t nch = 1 + ((iter >> 2) & 1);
+        fill(synth, mode);
+        memset(ref, 0x5a, sizeof(ref));
+        memset(out, 0x5a, sizeof(ref));
+        ref_polyphase_filter_window(synth, ref, nch);
+        pvmp3_polyphase_filter_window(synth, out, nch);
+        if (memcmp(ref, out, sizeof(ref)) != 0) {
+            if (mismatches < 3) {
+                for (int k = 0; k < OUT_SAMPLES; k++) {
+                    if (ref[k] != out[k]) {
+                        printf("  mismatch (%s) iteration %d, mode %d, %d ch, sample %d: C %d, "
+                               "kernel %d\n",
+                               where, iter, mode, static_cast<int>(nch), k, ref[k], out[k]);
+                        break;
+                    }
+                }
+            }
+            mismatches++;
+        }
+    }
+    printf("kernel vs C, output in %s: %d of %d buffers differ\n", where, mismatches, ITERATIONS);
+    return mismatches;
+}
+
+uint32_t fnv(uint32_t h, const uint8_t* p, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        h = (h ^ p[i]) * 16777619u;
+    }
+    return h;
+}
+
+// Decodes a whole file with the given output buffer size; returns the PCM hash
+uint32_t decode_hash(const uint8_t* data, size_t len, uint8_t* out, size_t out_bytes,
+                     uint64_t& samples) {
+    micro_mp3::Mp3Decoder dec;
+    uint32_t h = 2166136261u;
+    samples = 0;
+    for (int guard = 0; guard < 1000000; guard++) {
+        size_t used = 0;
+        size_t n = 0;
+        const auto res = dec.decode(len ? data : nullptr, len, out, out_bytes, used, n);
+        if (n) {
+            h = fnv(h, out, n * dec.get_channels() * sizeof(int16_t));
+            samples += n;
+        }
+        if (res < 0 && res != micro_mp3::MP3_DECODE_ERROR) {
+            break;
+        }
+        data += used;
+        len -= used;
+        if (len == 0 && used == 0 && n == 0 && res != micro_mp3::MP3_STREAM_INFO_READY) {
+            break;
+        }
+    }
+    return h;
+}
+
+int check_decode(const char* name, const uint8_t* start, const uint8_t* end, uint8_t* out) {
+    const size_t len = static_cast<size_t>(end - start);
+    uint64_t full_samples = 0;
+    uint64_t small_samples = 0;
+    const uint32_t full = decode_hash(start, len, out, micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES,
+                                      full_samples);
+    // One stereo sample: every synthesis step is staged and copied out piecewise
+    const uint32_t small = decode_hash(start, len, out, 4, small_samples);
+    const bool ok = full == small && full_samples == small_samples && full_samples > 0;
+    printf("decode %s: %" PRIu64 " samples, hash %08" PRIx32 " (4608-byte buffer), %08" PRIx32
+           " (4-byte buffer): %s\n",
+           name, full_samples, full, small, ok ? "match" : "MISMATCH");
+    return ok ? 0 : 1;
+}
+
+void test_task(void*) {
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+    printf("window: Xtensa assembly behind the PSRAM cache workaround check\n");
+#elif defined(PVMP3_POLYPHASE_WINDOW_XTENSA)
+    printf("window: Xtensa assembly\n");
+#else
+    printf("window: C (the assembly does not build for this configuration)\n");
+#endif
+    int failures = 0;
+
+    auto* synth = static_cast<int32_t*>(
+        heap_caps_malloc(SYNTH_WORDS * sizeof(int32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    auto* out = static_cast<int16_t*>(
+        heap_caps_malloc(OUT_SAMPLES * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    failures += check_kernel(synth, out, "internal RAM");
+    heap_caps_free(out);
+
+#if CONFIG_SPIRAM
+    out = static_cast<int16_t*>(heap_caps_malloc(OUT_SAMPLES * sizeof(int16_t), MALLOC_CAP_SPIRAM));
+    if (out == nullptr) {
+        printf("no PSRAM\n");
+        failures++;
+    } else {
+        failures += check_kernel(synth, out, "PSRAM");
+        heap_caps_free(out);
+    }
+#endif
+    heap_caps_free(synth);
+
+    auto* pcm = static_cast<uint8_t*>(
+        heap_caps_malloc(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES, MALLOC_CAP_INTERNAL));
+    failures += check_decode("sine_stereo_44100", stereo_start, stereo_end, pcm);
+    failures += check_decode("sine_mono_44100", mono_start, mono_end, pcm);
+    heap_caps_free(pcm);
+
+    printf("%s\n", failures == 0 ? "XTENSA_WINDOW_PASS" : "XTENSA_WINDOW_FAIL");
+    vTaskDelete(nullptr);
+}
+
+}  // namespace
+
+extern "C" void app_main() {
+    xTaskCreatePinnedToCore(test_task, "window_test", 16384, nullptr, 5, nullptr, 0);
+}

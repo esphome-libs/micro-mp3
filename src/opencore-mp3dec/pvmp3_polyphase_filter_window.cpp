@@ -80,8 +80,20 @@ Input
  * microMP3 CHANGE: on Xtensa cores with MULSH, CLAMPS and zero-overhead loops
  * (ESP32, ESP32-S3) the hand-scheduled, bit-identical
  * pvmp3_polyphase_filter_window_xtensa.S defines this function instead.
+ * Under the ESP32 PSRAM cache workaround the C version below is kept as a
+ * fallback, and pvmp3_polyphase_filter_window() at the end of this file
+ * picks one per call (see pvmp3_polyphase_filter_window_xtensa.h).
  */
-#if !defined(PVMP3_POLYPHASE_WINDOW_XTENSA)
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+#include "esp_memory_utils.h"
+#define PVMP3_WINDOW_C_LINKAGE static
+#define PVMP3_WINDOW_C_NAME pvmp3_polyphase_filter_window_c
+#else
+#define PVMP3_WINDOW_C_LINKAGE
+#define PVMP3_WINDOW_C_NAME pvmp3_polyphase_filter_window
+#endif
+
+#if !defined(PVMP3_POLYPHASE_WINDOW_XTENSA) || defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
 
 /*----------------------------------------------------------------------------
 ; MACROS
@@ -119,9 +131,9 @@ Input
 ; FUNCTION CODE
 ----------------------------------------------------------------------------*/
 
-void pvmp3_polyphase_filter_window(int32 *synth_buffer,
-                                   int16 *outPcm,
-                                   int32 numChannels)
+PVMP3_WINDOW_C_LINKAGE void PVMP3_WINDOW_C_NAME(int32 *synth_buffer,
+                                                 int16 *outPcm,
+                                                 int32 numChannels)
 {
     int32 sum1;
     int32 sum2;
@@ -242,4 +254,30 @@ void pvmp3_polyphase_filter_window(int32 *synth_buffer,
 
 }
 
-#endif  // !PVMP3_POLYPHASE_WINDOW_XTENSA
+#endif  // C version
+
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+extern "C" void pvmp3_polyphase_filter_window_xtensa(int32 *synth_buffer,
+                                                     int16 *outPcm,
+                                                     int32 numChannels);
+
+/*
+ * The assembly has none of the store fences GCC adds for the ESP32 PSRAM cache
+ * bug, so it runs only when every store it makes (the output samples and two
+ * words of its stack frame) lands in internal RAM. Either check costs a few
+ * cycles against the ~1800 the window takes.
+ */
+void pvmp3_polyphase_filter_window(int32 *synth_buffer,
+                                   int16 *outPcm,
+                                   int32 numChannels)
+{
+    if (esp_ptr_external_ram(outPcm) || esp_ptr_external_ram(__builtin_frame_address(0)))
+    {
+        pvmp3_polyphase_filter_window_c(synth_buffer, outPcm, numChannels);
+    }
+    else
+    {
+        pvmp3_polyphase_filter_window_xtensa(synth_buffer, outPcm, numChannels);
+    }
+}
+#endif

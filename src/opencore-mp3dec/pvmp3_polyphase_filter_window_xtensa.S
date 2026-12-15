@@ -41,12 +41,19 @@
 
 #if defined(PVMP3_POLYPHASE_WINDOW_XTENSA)
 
-    .section .text.pvmp3_polyphase_filter_window, "ax", @progbits
+/* Under the ESP32 PSRAM cache workaround a C check calls this (see the header) */
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+#define WINDOW_FN pvmp3_polyphase_filter_window_xtensa
+#else
+#define WINDOW_FN pvmp3_polyphase_filter_window
+#endif
+
+    .section .text.WINDOW_FN, "ax", @progbits
     .literal_position
     .align  4
-    .global pvmp3_polyphase_filter_window
-    .type   pvmp3_polyphase_filter_window, @function
-pvmp3_polyphase_filter_window:
+    .global WINDOW_FN
+    .type   WINDOW_FN, @function
+WINDOW_FN:
     entry   a1, 32
     s32i    a0, a1, 0               /* a0 becomes a temporary; restored at the end */
     s32i    a3, a1, 4               /* outPcm, for outPcm[0] at the end */
@@ -302,6 +309,6 @@ pvmp3_polyphase_filter_window:
     l32i    a0, a1, 0
     retw.n
 
-    .size   pvmp3_polyphase_filter_window, . - pvmp3_polyphase_filter_window
+    .size   WINDOW_FN, . - WINDOW_FN
 
 #endif
