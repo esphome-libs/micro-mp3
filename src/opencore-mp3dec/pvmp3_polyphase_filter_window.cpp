@@ -74,6 +74,14 @@ Input
 #include "pv_mp3dec_fxd_op.h"
 #include "pvmp3_dec_defs.h"
 #include "pvmp3_tables.h"
+#include "pvmp3_polyphase_filter_window_xtensa.h"
+
+/*
+ * microMP3 CHANGE: on Xtensa cores with MULSH, CLAMPS and zero-overhead loops
+ * (ESP32, ESP32-S3) the hand-scheduled, bit-identical
+ * pvmp3_polyphase_filter_window_xtensa.S defines this function instead.
+ */
+#if !defined(PVMP3_POLYPHASE_WINDOW_XTENSA)
 
 /*----------------------------------------------------------------------------
 ; MACROS
@@ -234,3 +242,4 @@ void pvmp3_polyphase_filter_window(int32 *synth_buffer,
 
 }
 
+#endif  // !PVMP3_POLYPHASE_WINDOW_XTENSA

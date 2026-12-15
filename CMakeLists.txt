@@ -41,9 +41,12 @@ if(ESP_IDF_BUILD)
     # Get sources
     mp3_get_sources()
 
-    # Collect all sources
+    # Collect all sources. The Xtensa polyphase window assembles to nothing
+    # on cores it does not support (pvmp3_polyphase_filter_window_xtensa.h),
+    # where the C version builds instead.
     set(ESP_MP3_SOURCES
         ${MP3_LIB_SOURCES}
+        ${MP3_XTENSA_SOURCES}
         ${MP3_WRAPPER_SOURCES}
     )
 

@@ -458,6 +458,27 @@ backward-compatible stereo mix.
   byte at a time (about 20% of the decode at 128 kbps), and about 9% of the
   decode on the original ESP32; the ESP32-P4 was unaffected.
 
+### `pvmp3_polyphase_filter_window_xtensa.S` / `.h`: Xtensa polyphase window
+
+The polyphase synthesis window is the decoder's largest single cost. On Xtensa
+cores with `MULSH`, `CLAMPS` and zero-overhead loops (ESP32, ESP32-S3), a
+hand-scheduled assembly version of `pvmp3_polyphase_filter_window()` replaces
+the C one; the header decides, and `pvmp3_polyphase_filter_window.cpp` compiles
+its C body only when the assembly does not build (every other target, including
+the ESP32-S2, which has no loop option). Defining `MICRO_MP3_NO_ASM` forces the
+C version.
+
+The arithmetic is the C version's: each product is `MULSH` (the high word of
+the 64-bit product, as `fxp_mac32_Q32()` computes it), the sums are int32
+starting at `0x20`, and each output is `CLAMPS(sum >> 6, 15)`. Only the order
+the products are added in differs, which wrapping integer addition makes
+irrelevant, so the output is bit-identical. The C build spills one of the two
+sums to the stack and reloads coefficients; the assembly keeps both sums, all
+pointers and five temporaries in registers and orders the instructions so none
+waits on a load or a multiply. On an ESP32-S3 at 240 MHz the window drops from
+2395 to 1794 cycles per call, and decoding a 30 s 48 kHz stereo clip is 8% to
+12% faster (320 kbps to 64 kbps).
+
 ## Removed Files
 
 ### `pvmp3_decoder.cpp`, `pvmp3_decoder.h`
