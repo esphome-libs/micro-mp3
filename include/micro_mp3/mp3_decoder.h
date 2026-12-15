@@ -658,10 +658,12 @@ private:
     /// to the tag-continuation paths.
     void classify_leftover();
 
-    /// @brief Drop the internal buffer's first byte and resync on the next sync candidate
+    /// @brief Drop the internal buffer's first byte and resync on the next candidate
     ///
-    /// Shifts the buffer so it starts at the next sync-word candidate after byte
-    /// 0, or empties it if there is none.
+    /// Shifts the buffer, in one move, so it starts at the next header after
+    /// byte 0 that is valid or still incomplete, or empties it if there is
+    /// none. Before the probe it also stops at an ID3v2 tag, as the probe does
+    /// on the direct path, and classify_leftover() then skips the tag.
     void resync_buffer();
 
     /// @brief Detect a mid-stream sample rate, channel count, version, or layer change

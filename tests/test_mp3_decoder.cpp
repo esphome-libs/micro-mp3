@@ -1346,6 +1346,39 @@ static bool test_format_confirmation() {
         CHECK(!out.errored);
         CHECK(outputs_equal(out, whole));
     }
+
+    // The fake header, then an ID3v2 tag holding two stereo frames, then a mono
+    // stream. With small chunks the fake frame is buffered with the tag's start;
+    // once the fake header is rejected the tag must still be skipped, not
+    // searched for frames, so only the mono stream comes out, as with whole input.
+    {
+        const size_t first_len = frame_length_at(file.data(), file.size());
+        const size_t two_len =
+            first_len + frame_length_at(file.data() + first_len, file.size() - first_len);
+        std::vector<uint8_t> tagged = {0xFF, 0xF3, 0x80, 0xC0, 'I', 'D', '3', 4, 0, 0};
+        for (int shift = 21; shift >= 0; shift -= 7) {
+            tagged.push_back(static_cast<uint8_t>((two_len >> shift) & 0x7F));  // syncsafe size
+        }
+        tagged.insert(tagged.end(), file.begin(),
+                      file.begin() + static_cast<std::ptrdiff_t>(two_len));
+        const std::vector<uint8_t> mono44 = read_file("sine_mono_44100.mp3");
+        CHECK(!mono44.empty());
+        tagged.insert(tagged.end(), mono44.begin(), mono44.end());
+        const DecodeOutput mono_ref = reference_decode("sine_mono_44100.mp3");
+        CHECK(!mono_ref.errored);
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(17)}) {
+            const FormatEvents ev = decode_format_events(tagged.data(), tagged.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.ready_events, 1);
+            CHECK_EQ(ev.changed_events, 0);
+            CHECK_EQ(ev.channels, 1);
+
+            Mp3Decoder dec;
+            DecodeOutput out = decode_stream(dec, tagged.data(), tagged.size(), chunk);
+            CHECK(!out.errored);
+            CHECK(outputs_equal(out, mono_ref));
+        }
+    }
     return true;
 }
 

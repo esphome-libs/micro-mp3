@@ -702,9 +702,9 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
 
     if (info.frame_length < 0) {
         // Invalid header at current position -- resync. Buffered bytes jump to
-        // the next sync candidate in one shift: a rejected candidate can leave
-        // a whole frame buffered, and shifting it one byte per step would copy
-        // about a megabyte.
+        // the next candidate or tag in one shift (resync_buffer()): a rejected
+        // candidate can leave a whole frame buffered, and shifting it one byte
+        // per step would copy about a megabyte.
         if (this->input_buffer_fill_ > 0) {
             this->resync_buffer();
         } else {
@@ -1238,23 +1238,36 @@ bool Mp3Decoder::confirms_frame(const uint8_t* next, const Mp3FrameInfo& info) {
 }
 
 void Mp3Decoder::resync_buffer() {
+    // Stop where the direct path would: at a header that is valid or still
+    // incomplete, and before the probe also at an ID3v2 tag (the probe checks
+    // for one at every byte it drops; later resyncs skip to the next sync
+    // pair and pass over tags). Positions whose header is invalid are passed
+    // over here too, since stopping at each would shift the buffer once per
+    // byte of a run like FF FF FF.
+    const size_t fill = this->input_buffer_fill_;
     size_t shift = 1;
-    while (shift + 1 < this->input_buffer_fill_ &&
-           !is_sync_pair(this->input_buffer_[shift], this->input_buffer_[shift + 1])) {
-        shift++;
+    for (; shift < fill; shift++) {
+        const uint8_t* p = this->input_buffer_ + shift;
+        const size_t left = fill - shift;
+        if (!this->probe_done_ && is_id3v2_prefix(p, left)) {
+            break;
+        }
+        if (left == 1) {
+            if (p[0] == MP3_SYNC_BYTE0) {
+                break;  // Could start a sync pair once more input comes
+            }
+        } else if (is_sync_pair(p[0], p[1]) &&
+                   Mp3Decoder::parse_mp3_frame_header(p, left).frame_length >= 0) {
+            break;
+        }
     }
-    // No sync pair: keep only a last byte that could start one (as the direct
-    // path does), so junk is not held until more input comes
-    if (shift + 1 == this->input_buffer_fill_ && this->input_buffer_[shift] != MP3_SYNC_BYTE0) {
-        shift++;
-    }
-    if (shift >= this->input_buffer_fill_) {
-        this->input_buffer_fill_ = 0;
-    } else {
-        size_t remaining = this->input_buffer_fill_ - shift;
+    const size_t remaining = (shift < fill) ? fill - shift : 0;
+    if (remaining > 0) {
         std::memmove(this->input_buffer_, this->input_buffer_ + shift, remaining);
-        this->input_buffer_fill_ = remaining;
     }
+    this->input_buffer_fill_ = remaining;
+    // An ID3v2 tag found here is skipped like one in the input, not resynced into
+    this->classify_leftover();
 }
 
 void Mp3Decoder::setup_decode_ext(tPVMP3DecoderExternal& ext, size_t output_size) {
