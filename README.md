@@ -229,6 +229,10 @@ With it on, the layer is detected from each frame header, so `.mp1`, `.mp2` and 
 
 Layers I and II make more byte patterns valid frame headers, so junk in a Layer III stream (joining a radio stream mid-frame, dropped bytes) could lock onto a false Layer I or II header. To prevent that, a header that would start a Layer I or II stream, or switch the stream's layer, is accepted only when the 4 bytes after its frame are a matching header or a tag. The one exception is a stream's first frame when a call with no input finds that whole frame buffered, so a one-frame file decodes. A layer switch still unconfirmed when the input ends is never taken: the stream ends with `MP3_OK`, as with other trailing junk. Layer III streams decode exactly as in a Layer III-only build.
 
+### Arduino (PlatformIO)
+
+The Arduino framework in PlatformIO is community-supported and untested in CI. With no Kconfig there, set the options above as defines in the project's `build_flags` (e.g. `-DMICRO_MP3_LAYER12`).
+
 ## Performance
 
 Decoding 48 kHz stereo MP3, single stream (128 kbps clip):

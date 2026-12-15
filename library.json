@@ -15,8 +15,18 @@
         "type": "git",
         "url": "https://github.com/esphome-libs/micro-mp3"
     },
-    "frameworks": ["espidf"],
+    "frameworks": ["espidf", "arduino"],
     "platforms": ["espressif32"],
+    "build": {
+        "flags": [
+            "-O2",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wno-unused-variable",
+            "-Wno-unused-but-set-variable",
+            "-Wno-sign-compare"
+        ]
+    },
     "export": {
         "include": [
             "src/*",
