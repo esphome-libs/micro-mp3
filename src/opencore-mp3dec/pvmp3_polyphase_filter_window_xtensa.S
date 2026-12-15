@@ -20,6 +20,11 @@
  * back to back, then folds the products into the sums while it loads the next
  * half-group's operands, so no instruction waits on a load or a multiply.
  *
+ * The j loop body is longer than LOOP's 256-byte reach, so the assembler
+ * expands the LOOP into its long form (an extra literal for the end address
+ * and an ISYNC), a few cycles once per call. Inside the loop a0 holds data,
+ * so a backtrace taken there shows no valid caller.
+ *
  * l32i offsets stop at 1020 bytes and the taps span 1920, so each of pt_1 and
  * pt_2 has a second pointer 1024 bytes on.
  *

@@ -461,12 +461,15 @@ backward-compatible stereo mix.
 ### `pvmp3_polyphase_filter_window_xtensa.S` / `.h`: Xtensa polyphase window
 
 The polyphase synthesis window is the decoder's largest single cost. On Xtensa
-cores with `MULSH`, `CLAMPS` and zero-overhead loops (ESP32, ESP32-S3), a
-hand-scheduled assembly version of `pvmp3_polyphase_filter_window()` replaces
+cores with `MULSH`, `CLAMPS`, zero-overhead loops and the density option
+(ESP32, ESP32-S3), a hand-scheduled assembly version of `pvmp3_polyphase_filter_window()` replaces
 the C one; the header decides, and `pvmp3_polyphase_filter_window.cpp` compiles
 its C body only when the assembly does not build (every other target, including
-the ESP32-S2, which has no loop option). Defining `MICRO_MP3_NO_ASM` forces the
-C version.
+the ESP32-S2, which has no loop option). ESP32 builds with
+`CONFIG_SPIRAM_CACHE_WORKAROUND` (PSRAM on chips before revision 3) also keep the C
+version: ESP-IDF compiles them with `-mfix-esp32-psram-cache-issue` so GCC guards
+stores that may hit PSRAM, which hand-written assembly cannot get. Defining
+`MICRO_MP3_NO_ASM` for every language forces the C version.
 
 The arithmetic is the C version's: each product is `MULSH` (the high word of
 the 64-bit product, as `fxp_mac32_Q32()` computes it), the sums are int32
