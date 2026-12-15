@@ -138,11 +138,15 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 | `MP3_MIN_OUTPUT_BUFFER_BYTES` | 4608 | Recommended output buffer size (1152 x 2ch x 2 bytes): takes a whole MP3 frame of any stream per call. Despite the name, not the minimum, which is one frame |
 | `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size; holds the largest frame (1441 bytes). 1792 when built with Layer I and II, for MPEG1 Layer II's 1729-byte frames |
 
+### Joining a Stream Partway
+
+Random bytes sometimes look like a frame header. So the stream's first header, and any header that would change the stream's format (layer, MPEG version, sample rate or channel count), is accepted only when the 4 bytes after its frame are a header of the same format or the start of a tag. Joining a radio stream mid-frame, or losing bytes mid-stream, then does not report a false format, decode a frame of junk, or report `MP3_STREAM_INFO_CHANGED` for the real one. `MP3_STREAM_INFO_READY` therefore needs the input to reach 4 bytes past the first frame; when a call's input is shorter, the frame is copied into the internal buffer and reported later. A one-frame input is reported by the first call with no input (see "Drain after the last input" under [Small Output Buffers](#small-output-buffers)). A format change still unconfirmed when the input ends is not taken: the stream ends with `MP3_OK`, as with other trailing junk.
+
 ### Small Output Buffers
 
 The output buffer may be smaller than an MP3 frame, down to one frame (`channels * 2` bytes: 4 for stereo, 2 for mono). `decode()` then fills the buffer and returns `MP3_OK`. The following calls output the rest of that MP3 frame, consuming no input (`bytes_consumed` is 0) and filling the buffer each time, until `get_pending_samples()` is 0; then decoding continues with the next frame. A call never continues into the next MP3 frame, so the call that finishes a frame may leave part of the buffer unused; call again to get more. The synthesis filterbank produces 32 frames at a time, so buffers of a multiple of 32 frames are slightly cheaper: output that ends partway through 32 frames is copied out through a step buffer that reuses decoder scratch memory, at no extra RAM. Each MP3 frame is decoded once, so later calls only run the rest of its filterbank. `MP3_NEED_MORE_DATA`, a mid-stream `MP3_STREAM_INFO_CHANGED` and the end of stream (`MP3_OK` with no samples for an empty input) are returned only once nothing is pending.
 
-**Drain after the last input.** The last frame's input is consumed by the call that decodes it, so a loop that stops as soon as its input runs out loses whatever part of that frame did not fit. Keep calling with no new input (`input_len` 0; `input` may be null) until a call consumes and outputs nothing: it then returns `MP3_OK` at the end of the stream, or `MP3_NEED_MORE_DATA` if a truncated frame is left over. Also call again after `MP3_STREAM_INFO_READY` or `MP3_STREAM_INFO_CHANGED`, even with no input left: a frame that changes the format is held back undecoded, and `get_pending_samples()` does not count it. A loop on `input_len > 0 || get_pending_samples() > 0` would lose such a frame at the end of a stream.
+**Drain after the last input.** The last frame's input is consumed by the call that decodes it, so a loop that stops as soon as its input runs out loses whatever part of that frame did not fit. Keep calling with no new input (`input_len` 0; `input` may be null) until a call consumes and outputs nothing: it then returns `MP3_OK` at the end of the stream, or `MP3_NEED_MORE_DATA` if a truncated frame is left over. Also call again after `MP3_STREAM_INFO_READY` or `MP3_STREAM_INFO_CHANGED`, even with no input left: a frame that changes the format is held back undecoded, and `get_pending_samples()` does not count it. A one-frame input is reported only by a call with no input, since nothing after its frame confirms its header. A loop on `input_len > 0 || get_pending_samples() > 0` would lose such a frame at the end of a stream.
 
 ```cpp
 // A 256-frame stereo buffer, smaller than an MP3 frame
@@ -174,7 +178,7 @@ while (true) {
 }
 ```
 
-A call that consumes and outputs nothing (returning `MP3_OK` or `MP3_NEED_MORE_DATA`) always means the decoder can go no further without more input, so that is the loop's stop condition while streaming too. With a buffer of `MP3_MIN_OUTPUT_BUFFER_BYTES` nothing is ever pending, so the end-of-input calls only matter for a frame held back by a format change. Gapless trimming applies across the calls: `get_pending_samples()` excludes the samples it will drop.
+A call that consumes and outputs nothing (returning `MP3_OK` or `MP3_NEED_MORE_DATA`) always means the decoder can go no further without more input, so that is the loop's stop condition while streaming too. With a buffer of `MP3_MIN_OUTPUT_BUFFER_BYTES` nothing is ever pending, so the end-of-input calls only matter for a one-frame input or a frame held back by a format change. Gapless trimming applies across the calls: `get_pending_samples()` excludes the samples it will drop.
 
 ### Equalizer Presets (`Mp3Equalizer`)
 
@@ -227,7 +231,7 @@ MP3 is Layer III. Layer I (`.mp1`) and Layer II (`.mp2`, used in DAB and DVB bro
 
 With it on, the layer is detected from each frame header, so `.mp1`, `.mp2` and `.mp3` streams need no configuration, and `get_layer()` reports it. A change of layer mid-stream is reported as `MP3_STREAM_INFO_CHANGED`. Multichannel MPEG-2 Layer II streams decode as their backward-compatible stereo mix. Gapless trimming applies to Layer III only (Layer I and II streams carry no Xing/LAME data).
 
-Layers I and II make more byte patterns valid frame headers, so junk in a Layer III stream (joining a radio stream mid-frame, dropped bytes) could lock onto a false Layer I or II header. To prevent that, a header that would start a Layer I or II stream, or switch the stream's layer, is accepted only when the 4 bytes after its frame are a matching header or a tag. The one exception is a stream's first frame when a call with no input finds that whole frame buffered, so a one-frame file decodes. A layer switch still unconfirmed when the input ends is never taken: the stream ends with `MP3_OK`, as with other trailing junk. Layer III streams decode exactly as in a Layer III-only build.
+Layers I and II make more byte patterns valid frame headers, so junk in a Layer III stream looks like a Layer I or II header more often. A header that starts a Layer I or II stream, or switches the layer, is confirmed by the header after its frame like any other header that starts a stream or changes its format (see [Joining a Stream Partway](#joining-a-stream-partway)). Layer III streams decode exactly as in a Layer III-only build.
 
 ### Arduino (PlatformIO)
 
@@ -268,7 +272,7 @@ Total internal allocation: ~22.8KB (decoder state + input buffer), made on the f
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, ID3v2 tag skipping, gapless (Xing/LAME) trimming, Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and a mid-stream layer change, and output buffers smaller than an MP3 frame, which must give byte-identical output.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and a mid-stream layer change, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests

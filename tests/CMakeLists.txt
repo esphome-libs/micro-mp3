@@ -84,6 +84,8 @@ set(DECODER_TESTS
     corrupt_frame_recovery
     sideinfo_overread_guard
     leading_garbage_resync
+    format_confirmation
+    random_cut_points
     id3v2_skip
     trailing_tags
     gapless_trim
