@@ -1205,6 +1205,159 @@ static bool test_leading_garbage_resync() {
     return true;
 }
 
+// Stream format events seen while decoding: what a caller that cannot change
+// format once audio starts needs to know
+struct FormatEvents {
+    size_t ready_events{0};    // MP3_STREAM_INFO_READY returns
+    size_t changed_events{0};  // MP3_STREAM_INFO_CHANGED returns
+    uint32_t sample_rate{0};   // format reported with the first MP3_STREAM_INFO_READY
+    uint8_t channels{0};
+    Mp3Version version{micro_mp3::MP3_MPEG1};
+    uint8_t layer{0};
+    size_t samples{0};  // per channel, all output
+    bool errored{false};
+};
+
+// Decode `data` in `chunk`-byte pieces, then drain with no input
+static FormatEvents decode_format_events(const uint8_t* data, size_t len, size_t chunk) {
+    FormatEvents ev;
+    Mp3Decoder dec;
+    std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+    size_t off = 0;
+    for (size_t calls = 0; calls < 64 * (len + 1024); calls++) {
+        const size_t avail = std::min(chunk, len - off);
+        size_t consumed = 0;
+        size_t samples = 0;
+        Mp3Result r = dec.decode(avail > 0 ? data + off : nullptr, avail,
+                                 reinterpret_cast<uint8_t*>(buf.data()),
+                                 buf.size() * sizeof(int16_t), consumed, samples);
+        off += consumed;
+        if (r == micro_mp3::MP3_STREAM_INFO_READY) {
+            if (ev.ready_events++ == 0) {
+                ev.sample_rate = dec.get_sample_rate();
+                ev.channels = dec.get_channels();
+                ev.version = dec.get_version();
+                ev.layer = dec.get_layer();
+            }
+            continue;
+        }
+        if (r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+            ev.changed_events++;
+            continue;
+        }
+        if (r == micro_mp3::MP3_DECODE_ERROR) {
+            continue;  // A frame cut at the start lacks its bit reservoir
+        }
+        if (r < 0) {
+            ev.errored = true;
+            return ev;
+        }
+        ev.samples += samples;
+        if (avail == 0 && consumed == 0 && samples == 0) {
+            return ev;
+        }
+    }
+    ev.errored = true;
+    return ev;
+}
+
+// Junk that looks like a frame header must not start the stream or change its
+// format unless the header after its frame confirms it. A fake MPEG-2 Layer
+// III 22.05 kHz mono header with a silent body, before a 44.1 kHz stereo
+// stream cut mid-frame, would otherwise be reported as the stream's format and
+// decoded into a frame of audio, followed by a format change. A frame in a new
+// format that ends the input has nothing to confirm it and is not taken.
+static bool test_format_confirmation() {
+    std::vector<uint8_t> file = read_file("sine_stereo_44100_noxing.mp3");
+    CHECK(!file.empty());
+
+    // Cut halfway into the 11th frame
+    size_t cut = 0;
+    for (int i = 0; i < 10; i++) {
+        const size_t len = frame_length_at(file.data() + cut, file.size() - cut);
+        CHECK(len > 0);
+        cut += len;
+    }
+    cut += frame_length_at(file.data() + cut, file.size() - cut) / 2;
+    const std::vector<uint8_t> tail(file.begin() + static_cast<std::ptrdiff_t>(cut), file.end());
+    Mp3Decoder ref_dec;
+    DecodeOutput ref = decode_stream(ref_dec, tail.data(), tail.size());
+    CHECK(!ref.errored);
+    CHECK(!ref.pcm.empty());
+
+    // MPEG-2 Layer III, 64 kbps, 22.05 kHz, mono: a 208-byte frame
+    std::vector<uint8_t> data = {0xFF, 0xF3, 0x80, 0xC0};
+    CHECK_EQ(frame_length_at(data.data(), data.size()), 208);
+    data.resize(208, 0x00);
+    data.insert(data.end(), tail.begin(), tail.end());
+
+    for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97), static_cast<size_t>(4096)}) {
+        const FormatEvents ev = decode_format_events(data.data(), data.size(), chunk);
+        CHECK(!ev.errored);
+        CHECK_EQ(ev.ready_events, 1);
+        CHECK_EQ(ev.changed_events, 0);
+        CHECK_EQ(ev.sample_rate, 44100);
+        CHECK_EQ(ev.channels, 2);
+
+        Mp3Decoder dec;
+        DecodeOutput out = decode_stream(dec, data.data(), data.size(), chunk);
+        CHECK(!out.errored);
+        CHECK(outputs_equal(out, ref));
+    }
+
+    // One frame of a new format at the end of the input: no format change, and
+    // the first stream decodes as it does alone
+    std::vector<uint8_t> mono = read_file("sine_mono_8000.mp3");
+    CHECK(!mono.empty());
+    const size_t info_len = frame_length_at(mono.data(), mono.size());
+    const size_t audio_len = frame_length_at(mono.data() + info_len, mono.size() - info_len);
+    CHECK(info_len > 0 && audio_len > 0);
+    std::vector<uint8_t> combined = file;
+    combined.insert(combined.end(), mono.begin() + static_cast<std::ptrdiff_t>(info_len),
+                    mono.begin() + static_cast<std::ptrdiff_t>(info_len + audio_len));
+    DecodeOutput whole = reference_decode("sine_stereo_44100_noxing.mp3");
+    CHECK(!whole.errored);
+    for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+        const FormatEvents ev = decode_format_events(combined.data(), combined.size(), chunk);
+        CHECK(!ev.errored);
+        CHECK_EQ(ev.changed_events, 0);
+
+        Mp3Decoder dec;
+        DecodeOutput out = decode_stream(dec, combined.data(), combined.size(), chunk);
+        CHECK(!out.errored);
+        CHECK(outputs_equal(out, whole));
+    }
+    return true;
+}
+
+// Starting to decode at any point of a stream, as when joining a radio stream,
+// must report the stream's real format and never change it, before or after
+// the first audio
+static bool test_random_cut_points() {
+    uint32_t rng = 0x2545F491u;
+    for (const Fixture& fx : FIXTURES) {
+        const std::vector<uint8_t> data = read_file(fx.file);
+        CHECK(!data.empty());
+        for (int i = 0; i < 100; i++) {
+            rng = (rng * 1664525u) + 1013904223u;
+            const size_t cut = (rng >> 8) % (data.size() / 2);
+            const size_t chunk = (i % 2 == 0) ? 4096 : 509;
+            const FormatEvents ev =
+                decode_format_events(data.data() + cut, data.size() - cut, chunk);
+            if (ev.errored || ev.ready_events != 1 || ev.changed_events != 0 ||
+                ev.sample_rate != fx.sample_rate || ev.channels != fx.channels ||
+                ev.version != fx.version || ev.layer != fx.layer || ev.samples == 0) {
+                std::printf("    %s cut at %zu (chunk %zu): ready=%zu (%u Hz, %u ch) changed=%zu "
+                            "samples=%zu errored=%d\n",
+                            fx.file, cut, chunk, ev.ready_events, ev.sample_rate, ev.channels,
+                            ev.changed_events, ev.samples, ev.errored ? 1 : 0);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool test_id3v2_skip() {
     DecodeOutput ref = reference_decode("sine_stereo_44100.mp3");
     CHECK(!ref.errored);
@@ -2246,8 +2399,8 @@ static bool test_equalizer_presets() {
 struct PartialStats {
     size_t pending_at_input_end{0};  // samples pending when the input ran out
     size_t after_input_end{0};       // samples output by calls with a null input
-    size_t held_frames_decoded{0};   // frames decoded by a null-input call (held back
-                                     // by MP3_STREAM_INFO_CHANGED as the input ran out)
+    size_t held_frames_decoded{0};   // frames decoded by a null-input call (a one-frame
+                                     // stream, confirmed only once the input ran out)
     size_t format_changes{0};        // MP3_STREAM_INFO_CHANGED returns
 };
 
@@ -2418,21 +2571,20 @@ static bool test_partial_output() {
         cases.push_back({"stereo 44100 + mono 8000", combined, micro_mp3::MP3_EQ_FLAT});
     }
     {
-        // The last frame changes the format. With chunked input it arrives
-        // through the internal buffer, so the call that consumes its last bytes
-        // reports MP3_STREAM_INFO_CHANGED and holds the frame back undecoded;
-        // the drain loop must call again with no input to get it.
-        std::vector<uint8_t> combined = read_file("sine_stereo_44100.mp3");
+        // A one-frame stream. Nothing after the frame confirms its header, so
+        // the decoder takes the whole input and waits; the first call with no
+        // input reports MP3_STREAM_INFO_READY and holds the frame back
+        // undecoded, and the drain loop must call again to get it.
         std::vector<uint8_t> second = read_file("sine_mono_8000.mp3");
         const size_t info_len = frame_length_at(second.data(), second.size());
         CHECK(info_len > 0);
         const size_t audio_len =
             frame_length_at(second.data() + info_len, second.size() - info_len);
         CHECK(audio_len > 0);
-        combined.insert(combined.end(), second.begin() + static_cast<std::ptrdiff_t>(info_len),
-                        second.begin() + static_cast<std::ptrdiff_t>(info_len + audio_len));
-        cases.push_back({"stereo 44100 + one mono 8000 frame", combined,
-                         micro_mp3::MP3_EQ_FLAT});
+        std::vector<uint8_t> one(
+            second.begin() + static_cast<std::ptrdiff_t>(info_len),
+            second.begin() + static_cast<std::ptrdiff_t>(info_len + audio_len));
+        cases.push_back({"one mono 8000 frame", one, micro_mp3::MP3_EQ_FLAT});
     }
     {
         // ID3v2 before the audio, ID3v1 after it: the last frame's pending
@@ -2508,9 +2660,10 @@ static bool test_partial_output() {
             }
             CHECK_EQ(stats.format_changes, ref_stats.format_changes);
             // After the input ran out, the null-input calls output exactly what
-            // was pending then. A frame held back by a format change is the one
-            // exception: a format change is reported only with nothing pending,
-            // so nothing was, and its samples come out after the input ran out.
+            // was pending then. A one-frame stream's frame, held back until a
+            // call with no input confirms its header, is the one exception:
+            // nothing was pending, and its samples come out after the input ran
+            // out.
             if (stats.held_frames_decoded == 0) {
                 CHECK_EQ(stats.after_input_end, stats.pending_at_input_end);
                 if (stats.after_input_end > 0) {
@@ -2750,6 +2903,8 @@ static const TestCase TESTS[] = {
     {"corrupt_frame_recovery", test_corrupt_frame_recovery},
     {"sideinfo_overread_guard", test_sideinfo_overread_guard},
     {"leading_garbage_resync", test_leading_garbage_resync},
+    {"format_confirmation", test_format_confirmation},
+    {"random_cut_points", test_random_cut_points},
     {"id3v2_skip", test_id3v2_skip},
     {"trailing_tags", test_trailing_tags},
     {"gapless_trim", test_gapless_trim},

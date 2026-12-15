@@ -300,18 +300,17 @@ public:
     ///                    it covers the worst case (MPEG1 stereo: 1152 * 2 * 2), so
     ///                    every MP3 frame is output in one call.
     /// @param[out] bytes_consumed Number of input bytes consumed. Always set,
-    ///                           even on error. For MP3_STREAM_INFO_READY, the
-    ///                       probe does NOT consume the frame body: this is 0
-    ///                       in the common case (header parsed in place) or a
-    ///                       small value (<= 3) when the header arrived
-    ///                       piecemeal and bytes were copied to the internal
-    ///                       buffer to complete it. Advance the input pointer
-    ///                       by this amount; the frame body remains in the
-    ///                       caller's buffer (so "input empty" stays a valid
-    ///                       EOS signal even for single-frame files). ID3v2
-    ///                       tag bytes and resync skip bytes are reported via
-    ///                       separate MP3_NEED_MORE_DATA returns, not as part
-    ///                       of MP3_STREAM_INFO_READY.
+    ///                           even on error. For MP3_STREAM_INFO_READY, this
+    ///                       is 0: the first header is confirmed by the header
+    ///                       after its frame, so the input must reach 4 bytes
+    ///                       past the first frame. When it does, the frame is
+    ///                       left in the caller's buffer. When it does not, the
+    ///                       frame and those 4 bytes are copied to the internal
+    ///                       buffer through MP3_NEED_MORE_DATA returns first;
+    ///                       a one-frame input is then reported by the next
+    ///                       call with no input. ID3v2 tag bytes and resync
+    ///                       skip bytes are also reported via separate
+    ///                       MP3_NEED_MORE_DATA returns.
     ///                       For MP3_DECODE_ERROR, advance by this amount to skip
     ///                       the bad frame. For MP3_STREAM_INFO_CHANGED, advance
     ///                       by this amount (0 on the direct path, or the bytes
@@ -601,17 +600,17 @@ private:
 
     /// @brief Whether a frame header must be confirmed by the header after it
     ///
-    /// Junk bytes look like a valid header now and then. A Layer III stream has
-    /// always accepted such headers unconfirmed, and still does. A header that
-    /// would start a Layer I or II stream, or switch the stream's layer, is
-    /// accepted only once the 4 bytes after its frame confirm it (see
-    /// confirms_frame()). The one exception is a stream's first header when a
-    /// call with no input finds its whole frame buffered (a one-frame file); a
-    /// layer switch is never taken unconfirmed. Always false without
-    /// MICRO_MP3_LAYER12. Without this, junk in a
-    /// Layer III stream (joining a radio stream mid-frame, dropped bytes) locks
-    /// onto a false Layer I/II header far more often than onto a false Layer
-    /// III one, since Layers I and II widen the set of valid headers.
+    /// Junk bytes look like a valid header now and then. A stream's first
+    /// header, and a header that would change the stream's format (layer, MPEG
+    /// version, sample rate or channel count), are accepted only once the 4
+    /// bytes after the frame confirm them (see confirms_frame()). Without this,
+    /// joining a stream partway or losing bytes mid-stream can lock onto junk:
+    /// a false format is reported, a frame of junk may be decoded into audio,
+    /// and then MP3_STREAM_INFO_CHANGED reports the real format. The one
+    /// exception is a stream's first header when a call with no input finds
+    /// its whole frame buffered (a one-frame file); a format change is never
+    /// taken unconfirmed. Frames that keep the stream's format are not
+    /// confirmed.
     ///
     /// @param info A validly parsed header (frame_length > 0)
     /// @return true if the header needs confirmation before it is used
@@ -619,9 +618,9 @@ private:
 
     /// @brief Check that the 4 bytes after a frame confirm its header
     ///
-    /// They confirm it when they are a header of the same layer, MPEG version
-    /// and sample rate, or the start of an ID3v1, ID3v2 or APE tag (a tag may
-    /// follow a stream's last frame).
+    /// They confirm it when they are a header of the same layer, MPEG version,
+    /// sample rate and channel count, or the start of an ID3v1, ID3v2 or APE
+    /// tag (a tag may follow a stream's last frame).
     ///
     /// @param next The 4 bytes right after the frame
     /// @param info The header being confirmed
@@ -630,10 +629,10 @@ private:
 
     /// @brief Check for a whole current-stream frame behind the buffer's first byte
     ///
-    /// Used when a call with no input finds an unconfirmed layer switch: such a
-    /// frame shows the switch was junk before the end of the input. It must
-    /// have the stream's layer, MPEG version and sample rate, lie wholly in the
-    /// buffer, and be followed by a confirming header or tag
+    /// Used when a call with no input finds an unconfirmed format change: such a
+    /// frame shows the change was junk before the end of the input. It must
+    /// have the stream's layer, MPEG version, sample rate and channel count,
+    /// lie wholly in the buffer, and be followed by a confirming header or tag
     /// (confirms_frame()) or end exactly at the buffered bytes' end.
     ///
     /// @return true if such a frame is buffered
@@ -642,7 +641,7 @@ private:
     /// @brief Classify bytes left in the internal buffer after a frame was removed
     ///
     /// Bytes buffered past a frame stay behind when it is removed: the 4 that
-    /// confirmed a Layer I/II frame, or more after a resync inside a longer
+    /// confirmed a frame's header, or more after a resync inside a longer
     /// buffered candidate. They start at a frame boundary, so a tag there is
     /// skipped like one found in the input: a whole buffered tag is removed
     /// and the bytes after it classified in turn, a tag running past the

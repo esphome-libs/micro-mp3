@@ -65,7 +65,7 @@ test robustness rather than accuracy:
 
 `ILL2_overalloc2` is skipped by the gate because its reference is empty: it is
 a lone Layer II frame followed by junk bytes, which minimp3 will not sync on.
-This decoder gives no audio for it either, since a Layer I or II header is
+This decoder gives no audio for it either, since a stream's first header is
 accepted only when the next frame's header (or the end of the input) confirms
 it.
 
@@ -131,13 +131,14 @@ VECTOR                                       RESULT
 l3-compl.bit                                 samples=248832 spf=1152 | PASS
 l3-nonstandard-id3v2-only.bit                | EMPTY
 ...
-RESULT: all 72 compared Layer I/II/III vectors byte-identical with small output buffers (11 skipped: no audio or rejected)
+RESULT: all 70 compared Layer I/II/III vectors byte-identical with small output buffers (13 skipped: no audio or rejected)
 ```
 
 `EMPTY` (the whole-frame decode produced no audio) and `REJECTED` (it returned
 a fatal decoder error) are skipped for the vectors expected to give no audio
 (`EXPECT_EMPTY_RE` in the script: free format, metadata-only and adversarial
-streams, and `ILL2_overalloc2`), and fail any other vector. Anything else that
+streams, `ILL2_overalloc2`, and `l3-nonstandard-big-iscf`, none of whose
+headers is followed by another), and fail any other vector. Anything else that
 does not end in `PASS`, including a crash, a sanitizer report, a timeout or any
 nonzero exit, fails the run, and so does a run in which no vector was
 compared.

@@ -602,23 +602,17 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
     // Parse the first MP3 frame header to determine stream properties.
     // No decoding needed -- all info is in the 4-byte header.
     //
-    // The probe does NOT consume the frame body. Two outcomes on success:
-    //   Fast path  (input_buffer_fill_ == 0 here): parse the header in
-    //     place from the caller's input, leave the internal buffer empty,
-    //     and report bytes_consumed = 0. The caller's input still holds
-    //     the full frame, so the next decode() call enters decode_direct()
-    //     and zero-copies into pvmp3.
-    //   Slow path  (header arrived in pieces): accumulate up to 4 bytes
-    //     in the internal buffer, then return with input_buffer_fill_ == 4.
-    //     The next decode() call enters decode_buffered() which pulls
-    //     frame_length - 4 more bytes from the caller.
-    // In both cases the caller's input is not drained of frame body bytes,
-    // so "input empty" remains a valid EOS signal even for single-frame files.
-    //
-    // A Layer I or II header must first be confirmed by the header after its
-    // frame (see needs_confirmation()). When the caller's input does not reach
-    // that far, the probe buffers the frame and the 4 bytes after it, so the
-    // next decode() call enters decode_buffered() with the frame already held.
+    // The header must first be confirmed by the header after its frame (see
+    // needs_confirmation()). Two outcomes on success:
+    //   Fast path  (input_buffer_fill_ == 0 here): the caller's input holds
+    //     the frame and the 4 bytes after it. Parse and confirm in place,
+    //     leave the internal buffer empty, and report bytes_consumed = 0, so
+    //     the next decode() call enters decode_direct() and zero-copies into
+    //     pvmp3.
+    //   Slow path  (the input does not reach the next header): buffer the
+    //     frame and the 4 bytes after it, reporting the bytes taken through
+    //     MP3_NEED_MORE_DATA, then confirm on a call that takes nothing. The
+    //     next decode() call enters decode_buffered() with the frame held.
     // A call with no input accepts the header unconfirmed, as the end of the
     // input, once its whole frame is present (so a one-frame file decodes).
     bytes_consumed = 0;
@@ -715,13 +709,13 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
     }
 
     // Valid header -- extract stream properties. Do NOT pull frame body
-    // bytes; the caller keeps them (fast path) or the internal buffer
-    // holds just the 4 header bytes (slow path).
+    // bytes; the caller keeps the frame (fast path) or the internal buffer
+    // already holds it (slow path).
     //
-    // Deliberately do NOT set expected_frame_length_ here: the probe
-    // consumes no frame bytes, so the value would outlive its frame. On the
-    // fast path decode_direct() re-parses the caller's input anyway, and on
-    // the slow path decode_buffered() re-derives it from the buffered header
+    // Deliberately do NOT set expected_frame_length_ here. On the fast path
+    // the probe consumes no frame bytes, so the value would outlive its
+    // frame: decode_direct() re-parses the caller's input anyway, and on the
+    // slow path decode_buffered() re-derives it from the buffered header
     // bytes. A leftover value is actively dangerous: decode_direct() never
     // clears it while zero-copy decoding, so a later sub-4-byte garbage
     // fragment would pair with this frame's stale length and format in
@@ -1146,11 +1140,9 @@ bool Mp3Decoder::detect_format_change(const Mp3FrameInfo& info) {
 }
 
 bool Mp3Decoder::needs_confirmation(const Mp3FrameInfo& info) const {
-    if (!LAYER12_ENABLED) {
-        return false;  // every accepted header is Layer III
-    }
-    // The probe confirms only Layer I/II, so a Layer III stream starts as before
-    return this->probe_done_ ? info.layer != this->layer_ : info.layer != 3;
+    // A stream's first header, or one that would change the stream's format
+    return !this->probe_done_ || info.layer != this->layer_ || info.version != this->version_ ||
+           info.sample_rate != this->sample_rate_ || info.channels != this->output_channels_;
 }
 
 bool Mp3Decoder::holds_current_stream_frame() const {
@@ -1161,7 +1153,8 @@ bool Mp3Decoder::holds_current_stream_frame() const {
         const Mp3FrameInfo info = Mp3Decoder::parse_mp3_frame_header(
             this->input_buffer_ + off, this->input_buffer_fill_ - off);
         if (info.frame_length <= 0 || info.layer != this->layer_ ||
-            info.version != this->version_ || info.sample_rate != this->sample_rate_) {
+            info.version != this->version_ || info.sample_rate != this->sample_rate_ ||
+            info.channels != this->output_channels_) {
             continue;
         }
         const size_t end = off + static_cast<size_t>(info.frame_length);
@@ -1176,7 +1169,7 @@ bool Mp3Decoder::holds_current_stream_frame() const {
 
 void Mp3Decoder::classify_leftover() {
     // Bytes left in the buffer after a frame start at a frame boundary: a tag
-    // that confirmed a Layer I/II frame, or anything a resync inside a longer
+    // that confirmed a frame's header, or anything a resync inside a longer
     // buffered candidate left behind. A tag starting there is skipped like one
     // found in the input, rather than resynced into (a frame header inside it
     // would be decoded as audio). A whole buffered tag is removed and the
@@ -1228,7 +1221,7 @@ bool Mp3Decoder::confirms_frame(const uint8_t* next, const Mp3FrameInfo& info) {
     }
     const Mp3FrameInfo n = Mp3Decoder::parse_mp3_frame_header(next, FRAME_CONFIRM_BYTES);
     return n.frame_length > 0 && n.layer == info.layer && n.version == info.version &&
-           n.sample_rate == info.sample_rate;
+           n.sample_rate == info.sample_rate && n.channels == info.channels;
 }
 
 void Mp3Decoder::resync_buffer() {
@@ -1295,7 +1288,7 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
     }
 
     if (mp3_len > 0 && this->needs_confirmation(info)) {
-        // A header that would switch the stream's layer must be confirmed by
+        // A header that would change the stream's format must be confirmed by
         // the header after its frame. If the input does not reach that far,
         // buffer it all (frame + 4 <= MP3_INPUT_BUFFER_SIZE): decode_buffered()
         // takes the rest and confirms. A header the next bytes contradict is
@@ -1460,7 +1453,7 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
     // header path already returned via MP3_NEED_MORE_DATA after shifting).
     // A header that needs confirmation (see needs_confirmation()) also takes
     // the 4 bytes after its frame. After the probe, that is a header that
-    // switches the stream's layer.
+    // changes the stream's format.
     const bool confirm = this->needs_confirmation(this->expected_frame_info_);
     const size_t target = this->expected_frame_length_ + (confirm ? FRAME_CONFIRM_BYTES : 0);
     if (this->input_buffer_fill_ < target) {
@@ -1479,8 +1472,8 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
                 // Still incomplete -- wait for more data
                 return MP3_NEED_MORE_DATA;
             }
-            // A layer switch that a call with no input finds unconfirmed. A
-            // layer switch is never taken unconfirmed, and junk right before
+            // A format change that a call with no input finds unconfirmed. A
+            // format change is never taken unconfirmed, and junk right before
             // the end of the input must not swallow the stream's last frames:
             // when the bytes behind it hold a whole frame of the current
             // stream, resync onto them.
@@ -1490,10 +1483,9 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
                 return MP3_NEED_MORE_DATA;
             }
             // Otherwise keep the bytes: the call may just be a caller with no
-            // new bytes yet, and the switch can still be confirmed. Report what
+            // new bytes yet, and the change can still be confirmed. Report what
             // an empty call with nothing buffered reports, so trailing junk
-            // that looks like a layer switch ends a stream cleanly, as it does
-            // without Layer I/II.
+            // that looks like a format change ends a stream cleanly.
             return MP3_OK;
         }
     }
@@ -1570,7 +1562,7 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
     // buffered (see decode_direct for why more input can't help), so drop it
     // and skip like any decode error. Returning MP3_NEED_MORE_DATA instead
     // would re-decode the same bytes forever, since no new input is consumed.
-    // Bytes buffered past the frame (the 4 that confirmed a Layer I/II header)
+    // Bytes buffered past the frame (the 4 that confirmed its header)
     // are the next frame's start, and are kept.
     const size_t used = std::min(this->expected_frame_length_, this->input_buffer_fill_);
     const size_t remaining = this->input_buffer_fill_ - used;

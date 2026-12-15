@@ -66,12 +66,13 @@ if [ "$MODE" = "partial" ]; then
     # Only a clean decoder rejection (REJECTED) or a stream with no audio (EMPTY)
     # is skipped, and only for the vectors listed here, which are expected to
     # give no audio: free format (rejected by design), metadata-only and
-    # adversarial streams, and a lone Layer II frame followed by junk (a Layer
-    # I/II frame must be confirmed by the next header). Any other vector that
-    # comes out EMPTY or REJECTED fails, so a decoder that stops producing audio
-    # for a whole layer cannot pass. A crash, a sanitizer report, a timeout or
+    # adversarial streams, a lone Layer II frame followed by junk, and
+    # l3-nonstandard-big-iscf, whose scattered headers are never followed by
+    # another (a stream's first header must be confirmed by the next one). Any
+    # other vector that comes out EMPTY or REJECTED fails, so a decoder that
+    # stops producing audio for a whole layer cannot pass. A crash, a sanitizer report, a timeout or
     # any other nonzero exit fails the vector, whatever it printed.
-    EXPECT_EMPTY_RE='fl1_fl2_ff|free_format|id3v2-only|sideinfo-size|nonstandard-small|vbrtag-(corrupted|empty|noframes|only|oob-read)|ILL2_overalloc2'
+    EXPECT_EMPTY_RE='fl1_fl2_ff|free_format|he_free|big-iscf|id3v2-only|sideinfo-size|nonstandard-small|vbrtag-(corrupted|empty|noframes|only|oob-read)|ILL2_overalloc2'
     fail=0
     passed=0
     skipped=0
