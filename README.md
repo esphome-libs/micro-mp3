@@ -203,6 +203,8 @@ decoder.set_equalizer(micro_mp3::MP3_EQ_FLAT);
 
 ## Configuration
 
+microMP3 requires ESP-IDF 5.0 or later; an older version stops the build with an error.
+
 ```bash
 idf.py menuconfig
 # Navigate to: Component config, microMP3 Decoder
@@ -235,7 +237,7 @@ Layers I and II make more byte patterns valid frame headers, so junk in a Layer 
 
 ### Arduino (PlatformIO)
 
-The Arduino framework in PlatformIO is community-supported and untested in CI. With no Kconfig there, set the options above as defines in the project's `build_flags` (e.g. `-DMICRO_MP3_LAYER12`).
+The Arduino framework in PlatformIO is community-supported and untested in CI. It needs Arduino-ESP32 3.x, which is built on ESP-IDF 5; Arduino-ESP32 2.x is built on ESP-IDF 4.4 and stops at the version check. With no Kconfig there, set the options above as defines in the project's `build_flags` (e.g. `-DMICRO_MP3_LAYER12`).
 
 ## Performance
 

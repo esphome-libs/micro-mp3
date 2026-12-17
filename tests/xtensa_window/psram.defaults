@@ -4,3 +4,6 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 CONFIG_SPIRAM_CACHE_WORKAROUND=y
 CONFIG_MICRO_MP3_PREFER_PSRAM=y
+# The test runs one check from a task whose stack is in PSRAM, where the window
+# must fall back to C
+CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y

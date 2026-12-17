@@ -27,6 +27,15 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_idf_version.h"
+
+// idf_component.yml requires ESP-IDF 5.0 for the Component Manager, but
+// PlatformIO's Arduino framework never reads it, and Arduino-ESP32 2.x is built
+// on ESP-IDF 4.4. Fail here with a clear message rather than on a missing
+// header (the Xtensa window's PSRAM check needs esp_memory_utils.h, new in 5.0).
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 0, 0)
+#error "microMP3 requires ESP-IDF 5.0 or later (on Arduino, Arduino-ESP32 3.x)"
+#endif
 #else
 #include <cstdlib>
 #endif

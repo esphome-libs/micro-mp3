@@ -7,8 +7,9 @@ Needs an ESP-IDF environment (idf.py, esptool.py) and qemu-system-xtensa
 (python $IDF_PATH/tools/idf_tools.py install qemu-xtensa). Exits 0 only when
 the firmware prints XTENSA_WINDOW_PASS after every line its configuration
 requires: the window it built, and for esp32_psram the check with the output
-in PSRAM. Without them a PASS could come from the C window checked against
-itself, or from a PSRAM run whose PSRAM settings were lost.
+in PSRAM and the checks of which path the PSRAM guard took. Without them a
+PASS could come from the C window checked against itself, or from a PSRAM run
+whose PSRAM settings were lost.
 """
 
 import os
@@ -24,6 +25,10 @@ TIMEOUT_S = 600
 WINDOW_ASM = "window: Xtensa assembly"
 WINDOW_ASM_GUARDED = "window: Xtensa assembly behind the PSRAM cache workaround check"
 KERNEL_IN_PSRAM = "kernel vs C, output in PSRAM:"
+# The PSRAM guard's path checks (the firmware fails them itself on a wrong path)
+GUARD_INTERNAL = "guard, output in internal RAM:"
+GUARD_PSRAM_STACK = "guard, output in internal RAM, stack in PSRAM:"
+GUARD_PSRAM = "guard, output in PSRAM:"
 
 # name: (IDF target, sdkconfig defaults, QEMU machine, lines that must appear)
 # A required line ending in ":" must start an output line; any other must be
@@ -32,7 +37,8 @@ CONFIGS = {
     "esp32": ("esp32", ["sdkconfig.defaults"], "esp32", [WINDOW_ASM]),
     "esp32s3": ("esp32s3", ["sdkconfig.defaults"], "esp32s3", [WINDOW_ASM]),
     "esp32_psram": ("esp32", ["sdkconfig.defaults", "psram.defaults"], "esp32",
-                    [WINDOW_ASM_GUARDED, KERNEL_IN_PSRAM]),
+                    [WINDOW_ASM_GUARDED, KERNEL_IN_PSRAM,
+                     GUARD_INTERNAL, GUARD_PSRAM_STACK, GUARD_PSRAM]),
 }
 
 
@@ -103,7 +109,8 @@ def main() -> int:
             if "XTENSA_WINDOW_PASS" in line:
                 result = 0 if not missing else 1
                 break
-            if "XTENSA_WINDOW_FAIL" in line or "Guru Meditation" in line or "abort()" in line:
+            if any(s in line for s in ("XTENSA_WINDOW_FAIL", "Guru Meditation", "abort()",
+                                       "assert failed:", "CPU halted.")):
                 break
     finally:
         timer.cancel()

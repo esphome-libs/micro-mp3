@@ -22,7 +22,13 @@
  *    around them must match.
  * 2. With PSRAM, the same with the output buffer in PSRAM, which under the
  *    ESP32 PSRAM cache workaround takes the C fallback.
- * 3. Whole decodes through Mp3Decoder: a 4608-byte output buffer and a
+ * 3. Under the PSRAM cache workaround, which window each call took: both give
+ *    the same samples, so step 1 and 2 cannot tell. The link wraps
+ *    pvmp3_polyphase_filter_window_xtensa() (see CMakeLists.txt) to count its
+ *    calls: every call with the output and stack in internal RAM must take the
+ *    assembly, and none with the output in PSRAM or, from a task whose stack is
+ *    in PSRAM, the stack in PSRAM.
+ * 4. Whole decodes through Mp3Decoder: a 4608-byte output buffer and a
  *    one-sample buffer (output staged through pvmp3_stepBuffer()) must give
  *    byte-identical PCM.
  *
@@ -34,6 +40,7 @@
 
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 #include <cinttypes>
@@ -87,10 +94,40 @@ void fill(int32_t* synth, int mode) {
     }
 }
 
-// Runs both windows on random buffers; out is where the kernel writes
-int check_kernel(int32_t* synth, int16_t* out, const char* where) {
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+// Calls into the assembly, counted by the link wrap below
+volatile int asm_calls = 0;
+#endif
+
+}  // namespace
+
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+// -Wl,--wrap=pvmp3_polyphase_filter_window_xtensa routes the decoder's calls to
+// the assembly here; __real_ is the assembly itself
+extern "C" void __real_pvmp3_polyphase_filter_window_xtensa(int32_t* synth_buffer,
+                                                            int16_t* outPcm,
+                                                            int32_t numChannels);
+extern "C" void __wrap_pvmp3_polyphase_filter_window_xtensa(int32_t* synth_buffer,
+                                                            int16_t* outPcm,
+                                                            int32_t numChannels) {
+    asm_calls = asm_calls + 1;
+    __real_pvmp3_polyphase_filter_window_xtensa(synth_buffer, outPcm, numChannels);
+}
+#endif
+
+namespace {
+
+// Runs both windows on random buffers; out is where the kernel writes. Under
+// the PSRAM cache workaround, also checks that expected_asm of the calls took
+// the assembly.
+int check_kernel(int32_t* synth, int16_t* out, const char* where, int expected_asm) {
     int16_t ref[OUT_SAMPLES];
     int mismatches = 0;
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+    asm_calls = 0;
+#else
+    (void) expected_asm;
+#endif
     for (int iter = 0; iter < ITERATIONS; iter++) {
         const int mode = iter & 3;
         const int32_t nch = 1 + ((iter >> 2) & 1);
@@ -114,8 +151,35 @@ int check_kernel(int32_t* synth, int16_t* out, const char* where) {
         }
     }
     printf("kernel vs C, output in %s: %d of %d buffers differ\n", where, mismatches, ITERATIONS);
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+    const int calls = asm_calls;
+    const bool path_ok = calls == expected_asm;
+    printf("guard, output in %s: %d of %d calls took the assembly (expected %d): %s\n", where,
+           calls, ITERATIONS, expected_asm, path_ok ? "ok" : "WRONG PATH");
+    if (!path_ok) {
+        mismatches++;
+    }
+#endif
     return mismatches;
 }
+
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+struct StackCheck {
+    int32_t* synth;
+    int16_t* out;
+    int failures;
+    TaskHandle_t parent;
+};
+
+// Runs with its stack in PSRAM: the window must fall back to C even though
+// the output is in internal RAM
+void psram_stack_task(void* arg) {
+    auto* check = static_cast<StackCheck*>(arg);
+    check->failures = check_kernel(check->synth, check->out, "internal RAM, stack in PSRAM", 0);
+    xTaskNotifyGive(check->parent);
+    vTaskSuspend(nullptr);  // the parent deletes it with vTaskDeleteWithCaps()
+}
+#endif
 
 uint32_t fnv(uint32_t h, const uint8_t* p, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -190,7 +254,21 @@ void test_task(void*) {
         heap_caps_malloc(SYNTH_WORDS * sizeof(int32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     auto* out = static_cast<int16_t*>(
         heap_caps_malloc(OUT_SAMPLES * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    failures += check_kernel(synth, out, "internal RAM");
+    failures += check_kernel(synth, out, "internal RAM", ITERATIONS);
+
+#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+    // Same buffers, from a task whose stack is in PSRAM
+    StackCheck stack_check{synth, out, 1, xTaskGetCurrentTaskHandle()};
+    TaskHandle_t stack_task = nullptr;
+    if (xTaskCreatePinnedToCoreWithCaps(psram_stack_task, "psram_stack", 16384, &stack_check, 5,
+                                        &stack_task, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+        printf("no task with its stack in PSRAM\n");
+    } else {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        vTaskDeleteWithCaps(stack_task);
+    }
+    failures += stack_check.failures;
+#endif
     heap_caps_free(out);
 
 #if CONFIG_SPIRAM
@@ -199,7 +277,7 @@ void test_task(void*) {
         printf("no PSRAM\n");
         failures++;
     } else {
-        failures += check_kernel(synth, out, "PSRAM");
+        failures += check_kernel(synth, out, "PSRAM", 0);
         heap_caps_free(out);
     }
 #endif
