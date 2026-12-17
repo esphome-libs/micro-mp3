@@ -179,38 +179,96 @@ The P4 decodes about 1.4x faster per stream than the S3 and scales nearly linear
 
 #### ESP32 (240 MHz, quad PSRAM)
 
-These ESP32 numbers predate the Xtensa polyphase window (`pvmp3_polyphase_filter_window_xtensa.S`), which made the S3 8-12% faster; the ESP32 has not been re-measured with it. On chips before revision 3 with PSRAM, ESP-IDF's PSRAM cache workaround is on and the window runs the assembly only while its output and stack are in internal RAM.
+Measured on an ESP32 (rev v1.0) with flash at 80 MHz in DIO mode and PSRAM at 80 MHz, as `sdkconfig.defaults.esp32` sets.
 
-Measured on an ESP32 (rev v1.0) with flash at 80 MHz in DIO mode and PSRAM at 80 MHz, as `sdkconfig.defaults.esp32` sets. ESP-IDF requires 80 MHz flash before it allows 80 MHz PSRAM (at 40 MHz flash, `CONFIG_SPIRAM_SPEED_80M` silently falls back to 40 MHz). Before using these clocks in an application, note that some ESP32-WROVER-B and -E batches run flash at 80 MHz but PSRAM only at 40 MHz, and fail at boot with "PSRAM chip not found or not supported". Set `CONFIG_SPIRAM_SPEED_40M=y` on those boards.
+This chip is older than revision 3, so ESP-IDF's PSRAM cache workaround is on, and the Xtensa polyphase window (`pvmp3_polyphase_filter_window_xtensa.S`) runs only while its output and stack are in internal RAM. The benchmark's PCM buffer is in PSRAM here, so every call takes the C window and these numbers are the C decoder's. On revision 3 and later the workaround is off and the assembly always runs. See [ESP32 without PSRAM](#esp32-without-psram-240-mhz-40-mhz-dio-flash) for the ESP32 with the assembly window. ESP-IDF requires 80 MHz flash before it allows 80 MHz PSRAM (at 40 MHz flash, `CONFIG_SPIRAM_SPEED_80M` silently falls back to 40 MHz). Before using these clocks in an application, note that some ESP32-WROVER-B and -E batches run flash at 80 MHz but PSRAM only at 40 MHz, and fail at boot with "PSRAM chip not found or not supported". Set `CONFIG_SPIRAM_SPEED_40M=y` on those boards.
 
 **MP3 64kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 4.7s | 0.155 (6.4x) | Single task on one core |
-| 2 | 10.2s | ~0.341 (2.9x) | One task per core |
-| 3 | 17.0s | ~0.565 (1.8x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 22.7s | ~0.756 (1.3x) | Two tasks per core |
+| 1 | 4.8s | 0.161 (6.2x) | Single task on one core |
+| 2 | 11.1s | ~0.370 (2.7x) | One task per core |
+| 3 | 17.9s | ~0.596 (1.7x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 25.0s | ~0.832 (1.2x) | Two tasks per core |
 
 **MP3 128kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 5.6s | 0.186 (5.4x) | Single task on one core |
-| 2 | 11.4s | ~0.379 (2.6x) | One task per core |
-| 3 | 18.8s | ~0.625 (1.6x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 26.6s | ~0.886 (1.1x) | Two tasks per core |
+| 1 | 5.8s | 0.193 (5.2x) | Single task on one core |
+| 2 | 12.3s | ~0.410 (2.4x) | One task per core |
+| 3 | 20.4s | ~0.679 (1.5x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 26.7s | ~0.888 (1.1x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 6.6s | 0.219 (4.6x) | Single task on one core |
-| 2 | 12.6s | ~0.419 (2.4x) | One task per core |
-| 3 | 21.7s | ~0.722 (1.4x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 28.0s | ~0.932 (1.1x) | Two tasks per core |
+| 1 | 6.8s | 0.226 (4.4x) | Single task on one core |
+| 2 | 13.5s | ~0.449 (2.2x) | One task per core |
+| 3 | 22.7s | ~0.756 (1.3x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 30.2s | ~1.005 (1.0x) | Two tasks per core |
 
-A single MP3 stream decodes 4.6x to 6.4x faster than real-time on the ESP32, depending on bitrate, about 2.4x slower per stream than the S3 did before the window kernel: its PSRAM is quad rather than octal, and one small cache per core serves both code from flash and data in PSRAM. Per-task time roughly doubles with two concurrent streams under PSRAM bus contention, yet even four streams still decode faster than real-time, with little headroom at 320kbps.
+A single MP3 stream decodes 4.4x to 6.2x faster than real-time on the ESP32 with PSRAM, depending on bitrate: its PSRAM is quad rather than octal, and one small cache per core serves both code from flash and data in PSRAM. Per-task time roughly doubles with two concurrent streams under PSRAM bus contention. Four streams still decode in real time at 64 and 128 kbps; at 320 kbps the slowest of four just misses it.
+
+These numbers are 3-5% slower than the same benchmark built from the commit before the assembly window was added, though both run the same C window on this board. That difference comes from where the code sits in flash, not from the decoder; see [Code placement on the original ESP32](#code-placement-on-the-original-esp32).
+
+#### ESP32 without PSRAM (240 MHz, 40 MHz DIO flash)
+
+The same ESP32 (rev v1.0) with PSRAM disabled and flash at 40 MHz in DIO mode, a common setup for plain ESP32 modules. Decoder state and the PCM buffer are in internal RAM (28,684 bytes per stream), so the assembly window runs. To build it, add these settings in a file of their own and list it after the example's defaults:
+
+```text
+CONFIG_SPIRAM=n
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=n
+```
+
+```bash
+idf.py -B build/esp32-nopsram -DSDKCONFIG=build/esp32-nopsram/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.esp32;/path/to/nopsram.defaults" set-target esp32 build
+```
+
+**MP3 64kbps (48kHz stereo)**:
+
+| Tasks | Wall-clock | Per-task RTF | Notes |
+| ----- | ---------- | ------------ | ----- |
+| 1 | 1.9s | 0.065 (15.5x) | Single task on one core |
+| 2 | 2.0s | 0.065 (15.4x) | One task per core, ~31x combined |
+| 3 | 3.9s | ~0.128 (7.8x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 3.9s | ~0.129 (7.8x) | Two tasks per core |
+
+**MP3 128kbps (48kHz stereo)**:
+
+| Tasks | Wall-clock | Per-task RTF | Notes |
+| ----- | ---------- | ------------ | ----- |
+| 1 | 2.5s | 0.084 (11.9x) | Single task on one core |
+| 2 | 2.6s | 0.085 (11.8x) | One task per core, ~24x combined |
+| 3 | 5.0s | ~0.168 (6.0x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 5.1s | ~0.168 (5.9x) | Two tasks per core |
+
+**MP3 320kbps (48kHz stereo)**:
+
+| Tasks | Wall-clock | Per-task RTF | Notes |
+| ----- | ---------- | ------------ | ----- |
+| 1 | 3.3s | 0.108 (9.2x) | Single task on one core |
+| 2 | 3.3s | 0.110 (9.1x) | One task per core, ~18x combined |
+| 3 | 6.4s | ~0.212 (4.7x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 6.4s | ~0.212 (4.7x) | Two tasks per core |
+
+With nothing in PSRAM the ESP32 decodes 2.1x to 2.5x faster than with it, and two streams (one per core) cost no more wall-clock time than one, since there is no shared PSRAM bus. The assembly window accounts for part of that: the same build from the commit before it takes 2.3s, 2.9s and 3.7s for one stream at 64, 128 and 320 kbps, so the assembly cuts 11-16% of the decode time on this chip.
+
+### Code placement on the original ESP32
+
+On the original ESP32, one small cache per core holds code and read-only data from flash, and data from PSRAM. The decoder's busiest code and its ~12 KB of lookup tables (Huffman tables, the dequantizer's power table, the synthesis window) share that cache with the rest of the firmware, so where the linker happens to put them changes the decode time by itself. A change elsewhere in the application, such as another component, another ESP-IDF version or a different log level, moves the decoder in flash and can make it noticeably faster or slower with no change to its code.
+
+In a test app on the ESP32 above (no PSRAM, 40 MHz DIO flash), shifting the unchanged decoder by 0 to 2 KB in flash changed the decode time by up to 7% for a 128 kbps stereo file and up to 31% for a 64 kbps 22.05 kHz mono file. With the whole library in IRAM, out of the cache's way, the variation was gone. Even the slowest layout used under 5% of one core for the mono file, so this matters for throughput comparisons, not for keeping up with playback.
+
+Two consequences when comparing builds on the original ESP32:
+
+- Reflashing the same image repeats its timing to within 0.1%, so one build per version cannot tell a decoder change from a layout change. Differences of several percent between two firmware images (up to about 7% for stereo, and far more for low-rate mono streams) can be layout alone.
+- To compare two decoder versions, build each several times with the code shifted, for example by adding a padding function of varying size to the application, and compare the averages. Or measure with the library in IRAM, which takes away the cache but costs about 37 KB of IRAM.
+
+The ESP32-S3 and ESP32-P4 numbers above also come from single builds. Their layout sensitivity has not been measured here, so read small differences between their builds with the same care.
 
 ## Concurrent Decoding
 
