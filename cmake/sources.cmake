@@ -55,6 +55,11 @@ function(mp3_get_sources)
         ${MP3_DIR}/pvmp3_tables.cpp
         PARENT_SCOPE
     )
+    # Xtensa assembly, ESP-IDF builds only (the host build is C++ only)
+    set(MP3_XTENSA_SOURCES
+        ${MP3_DIR}/pvmp3_polyphase_filter_window_xtensa.S
+        PARENT_SCOPE
+    )
 endfunction()
 
 # ==============================================================================

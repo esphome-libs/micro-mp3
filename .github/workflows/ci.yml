@@ -299,6 +299,56 @@ jobs:
           path: ${{ env.CCACHE_REL_DIR }}
           key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
+  # The host tests never build the Xtensa polyphase window assembly; this runs it against the C
+  # version under Espressif's QEMU, on each core that uses it and behind the ESP32 PSRAM cache
+  # workaround check (tests/xtensa_window).
+  xtensa-window:
+    name: Xtensa window (${{ matrix.config }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    container: espressif/idf:v5.5.6
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [esp32, esp32s3, esp32_psram]
+    env:
+      CCACHE_REL_DIR: .ccache
+      CCACHE_KEY_PREFIX: ccache-idf-v5.5.6-xtensa-window-${{ matrix.config }}-
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_REL_DIR }}
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CCACHE_KEY_PREFIX }}
+
+      - name: Install QEMU
+        shell: bash
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends libglib2.0-0 libpixman-1-0 libsdl2-2.0-0 libslirp0
+          python3 "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
+
+      - name: Build and run under QEMU
+        shell: bash
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          git config --global --add safe.directory '*'
+          export CCACHE_DIR="${PWD}/${CCACHE_REL_DIR}"
+          . "$IDF_PATH/export.sh"
+          python3 tests/xtensa_window/run_qemu.py "$CONFIG"
+          ccache --evict-older-than 1d
+
+      - name: Save ccache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_REL_DIR }}
+          key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
+
   # Single aggregating status for branch protection: require only "CI success" instead of every job.
   # always() so it reports even when a job fails; skipped dependencies are treated as passing (only
   # failure/cancelled blocks).
@@ -316,6 +366,7 @@ jobs:
       - conformance-partial
       - fuzz
       - esp-idf
+      - xtensa-window
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

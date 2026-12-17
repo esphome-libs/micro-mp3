@@ -203,6 +203,8 @@ decoder.set_equalizer(micro_mp3::MP3_EQ_FLAT);
 
 ## Configuration
 
+microMP3 requires ESP-IDF 5.0 or later; an older version stops the build with an error.
+
 ```bash
 idf.py menuconfig
 # Navigate to: Component config, microMP3 Decoder
@@ -235,7 +237,7 @@ Layers I and II make more byte patterns valid frame headers, so junk in a Layer 
 
 ### Arduino (PlatformIO)
 
-The Arduino framework in PlatformIO is community-supported and untested in CI. With no Kconfig there, set the options above as defines in the project's `build_flags` (e.g. `-DMICRO_MP3_LAYER12`).
+The Arduino framework in PlatformIO is community-supported and untested in CI. It needs Arduino-ESP32 3.x, which is built on ESP-IDF 5; Arduino-ESP32 2.x is built on ESP-IDF 4.4 and stops at the version check. With no Kconfig there, set the options above as defines in the project's `build_flags` (e.g. `-DMICRO_MP3_LAYER12`).
 
 ## Performance
 
@@ -243,22 +245,25 @@ Decoding 48 kHz stereo MP3, single stream (128 kbps clip):
 
 | Chip | Clock | Wall-clock (30s audio) | Per-task RTF | Throughput |
 | ---- | ----- | ---------------------- | ------------ | ---------- |
-| ESP32 | 240 MHz | 5.6s | 0.186 | 5.4x real-time |
-| ESP32-S3 | 240 MHz | 2.3s | 0.077 | 13.0x real-time |
+| ESP32 (PSRAM) | 240 MHz | 5.8s | 0.193 | 5.2x real-time |
+| ESP32 (no PSRAM) | 240 MHz | 2.5s | 0.084 | 11.9x real-time |
+| ESP32-S3 | 240 MHz | 2.1s | 0.069 | 14.4x real-time |
 | ESP32-P4 | 360 MHz | 1.5s | 0.050 | 20.0x real-time |
 
-The ESP32 runs flash and PSRAM at 80 MHz (flash in DIO mode; see [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md)). Decoder state stays in PSRAM by default on every target (the measured footprint lands entirely in PSRAM). Even on the original ESP32, where PSRAM is much slower than internal SRAM, a single MP3 stream decodes over 5x faster than real-time. The ESP32-P4 decodes about 1.5x faster per stream than the ESP32-S3. Decode cost scales with bitrate: the 320 kbps clip runs roughly 40% (ESP32) to 60% (ESP32-P4) slower per frame than the 64 kbps clip.
+With PSRAM, the ESP32 runs flash and PSRAM at 80 MHz (flash in DIO mode); without it, flash runs at 40 MHz in DIO mode (see [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md)). Decoder state stays in PSRAM by default on every target that has it (the measured footprint lands entirely in PSRAM). On the original ESP32, where PSRAM is much slower than internal SRAM, that makes decoding over 2x slower than with everything in internal RAM, but a single MP3 stream still decodes over 5x faster than real-time. The ESP32-P4 decodes about 1.4x faster per stream than the ESP32-S3. On the ESP32 and ESP32-S3 the polyphase synthesis window, the decoder's largest single cost, is hand-scheduled Xtensa assembly, bit-identical to the C version. On ESP32s before revision 3 with PSRAM it runs only while its output and stack are in internal RAM (ESP-IDF's PSRAM cache workaround); the ESP32 PSRAM row was measured on such a chip with the output in PSRAM, so it uses the C window. Decode cost scales with bitrate: the 320 kbps clip runs roughly 40% (ESP32 with PSRAM) to 60% (ESP32-P4) slower per frame than the 64 kbps clip.
+
+On the original ESP32, decode time also depends on where the linker places the decoder in flash relative to the rest of the firmware, by several percent for stereo and more for low-rate mono. A change elsewhere in an application can shift it either way with no change to the decoder; see [Code placement on the original ESP32](examples/decode_benchmark/README.md#code-placement-on-the-original-esp32).
 
 The dual-core ESP32-S3 also scales across concurrent streams, each decoder instance on its own task and core (128 kbps clip):
 
 | Concurrent tasks | Wall-clock (30s audio) | Per-task RTF | Throughput |
 | ---------------- | ---------------------- | ------------ | ---------- |
-| 1 | 2.3s | 0.077 | 13.0x real-time |
-| 2 (one per core) | 2.7s | 0.089 | 11.2x real-time each |
-| 3 | 5.3s | 0.176 | 5.7x real-time |
-| 4 | 6.5s | 0.214 | 4.7x real-time |
+| 1 | 2.1s | 0.069 | 14.4x real-time |
+| 2 (one per core) | 2.3s | 0.077 | 12.9x real-time each |
+| 3 | 4.7s | 0.157 | 6.4x real-time |
+| 4 | 5.9s | 0.195 | 5.1x real-time |
 
-Each stream decodes on a single thread. Running a second stream on the other core barely raises wall-clock time (2.7s against 2.3s) while nearly doubling combined throughput, but the two cores share one PSRAM bus, so adding a third and fourth task slows every task under contention. See [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md) for per-frame timing statistics across all three bitrates, the test clip details, and instructions for running your own benchmark.
+Each stream decodes on a single thread. Running a second stream on the other core barely raises wall-clock time (2.3s against 2.1s) while nearly doubling combined throughput, but the two cores share one PSRAM bus, so adding a third and fourth task slows every task under contention. See [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md) for per-frame timing statistics across all three bitrates, the test clip details, and instructions for running your own benchmark.
 
 ## Memory Usage
 

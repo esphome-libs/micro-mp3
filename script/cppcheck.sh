@@ -47,6 +47,7 @@ cppcheck \
     -i tests/build \
     -i tests/fuzz/build \
     -i tests/conformance/build \
+    -i tests/xtensa_window/build \
     -i host_examples/mp3_to_wav/build \
     -i examples/decode_benchmark/build \
     -I include \
