@@ -214,7 +214,13 @@ uint32_t decode_hash(const uint8_t* data, size_t len, uint8_t* out, size_t out_b
         data += used;
         len -= used;
         if (len == 0 && used == 0 && n == 0 && res != micro_mp3::MP3_STREAM_INFO_READY) {
-            drained = true;
+            // MP3_OK: nothing left buffered. MP3_NEED_MORE_DATA here means a
+            // partial frame is still buffered, so the decode did not finish.
+            drained = res == micro_mp3::MP3_OK;
+            if (!drained) {
+                printf("  decode ended with %d and a partial frame buffered\n",
+                       static_cast<int>(res));
+            }
             break;
         }
     }
