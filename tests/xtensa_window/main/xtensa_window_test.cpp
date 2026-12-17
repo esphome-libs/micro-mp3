@@ -124,12 +124,16 @@ uint32_t fnv(uint32_t h, const uint8_t* p, size_t n) {
     return h;
 }
 
-// Decodes a whole file with the given output buffer size; returns the PCM hash
+// Decodes a whole file with the given output buffer size; returns the PCM hash.
+// drained is true only if the decode ran to its end with no error: the
+// fixtures are clean, so any error, or running out of calls, means the hash
+// covers only part of the file and must not count as a match.
 uint32_t decode_hash(const uint8_t* data, size_t len, uint8_t* out, size_t out_bytes,
-                     uint64_t& samples) {
+                     uint64_t& samples, bool& drained) {
     micro_mp3::Mp3Decoder dec;
     uint32_t h = 2166136261u;
     samples = 0;
+    drained = false;
     for (int guard = 0; guard < 1000000; guard++) {
         size_t used = 0;
         size_t n = 0;
@@ -138,12 +142,15 @@ uint32_t decode_hash(const uint8_t* data, size_t len, uint8_t* out, size_t out_b
             h = fnv(h, out, n * dec.get_channels() * sizeof(int16_t));
             samples += n;
         }
-        if (res < 0 && res != micro_mp3::MP3_DECODE_ERROR) {
+        if (res < 0) {
+            printf("  decode error %d after %" PRIu64 " samples\n", static_cast<int>(res),
+                   samples);
             break;
         }
         data += used;
         len -= used;
         if (len == 0 && used == 0 && n == 0 && res != micro_mp3::MP3_STREAM_INFO_READY) {
+            drained = true;
             break;
         }
     }
@@ -154,14 +161,18 @@ int check_decode(const char* name, const uint8_t* start, const uint8_t* end, uin
     const size_t len = static_cast<size_t>(end - start);
     uint64_t full_samples = 0;
     uint64_t small_samples = 0;
+    bool full_drained = false;
+    bool small_drained = false;
     const uint32_t full = decode_hash(start, len, out, micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES,
-                                      full_samples);
+                                      full_samples, full_drained);
     // One stereo sample: every synthesis step is staged and copied out piecewise
-    const uint32_t small = decode_hash(start, len, out, 4, small_samples);
-    const bool ok = full == small && full_samples == small_samples && full_samples > 0;
+    const uint32_t small = decode_hash(start, len, out, 4, small_samples, small_drained);
+    const bool ok = full_drained && small_drained && full == small &&
+                    full_samples == small_samples && full_samples > 0;
     printf("decode %s: %" PRIu64 " samples, hash %08" PRIx32 " (4608-byte buffer), %08" PRIx32
            " (4-byte buffer): %s\n",
-           name, full_samples, full, small, ok ? "match" : "MISMATCH");
+           name, full_samples, full, small,
+           !(full_drained && small_drained) ? "INCOMPLETE" : (ok ? "match" : "MISMATCH"));
     return ok ? 0 : 1;
 }
 
