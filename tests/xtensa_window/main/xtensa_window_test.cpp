@@ -165,10 +165,10 @@ int check_kernel(int32_t* synth, int16_t* out, const char* where, int expected_a
 
 #if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
 struct StackCheck {
-    int32_t* synth;
-    int16_t* out;
-    int failures;
-    TaskHandle_t parent;
+    int32_t* synth = nullptr;
+    int16_t* out = nullptr;
+    int failures = 1;  // until the task reports
+    TaskHandle_t parent = nullptr;
 };
 
 // Runs with its stack in PSRAM: the window must fall back to C even though

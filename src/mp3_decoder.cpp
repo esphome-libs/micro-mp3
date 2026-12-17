@@ -33,7 +33,9 @@
 // PlatformIO's Arduino framework never reads it, and Arduino-ESP32 2.x is built
 // on ESP-IDF 4.4. Fail here with a clear message rather than on a missing
 // header (the Xtensa window's PSRAM check needs esp_memory_utils.h, new in 5.0).
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 0, 0)
+// esp_idf_version.h always defines ESP_IDF_VERSION_MAJOR; the defined() check
+// keeps static analysis that cannot see the header from taking the #error.
+#if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR < 5
 #error "microMP3 requires ESP-IDF 5.0 or later (on Arduino, Arduino-ESP32 3.x)"
 #endif
 #else
