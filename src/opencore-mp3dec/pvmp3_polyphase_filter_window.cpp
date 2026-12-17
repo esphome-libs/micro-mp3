@@ -85,7 +85,19 @@ Input
  * picks one per call (see pvmp3_polyphase_filter_window_xtensa.h).
  */
 #if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+/*
+ * The same ESP-IDF version check as mp3_decoder.cpp: esp_memory_utils.h is new
+ * in ESP-IDF 5.0, and Arduino-ESP32 2.x (ESP-IDF 4.4) builds every ESP32 with
+ * the PSRAM cache workaround, so without it this file's missing header could
+ * be the only error a parallel build shows. GCC goes on after #error, so the
+ * include is skipped there.
+ */
+#include "esp_idf_version.h"
+#if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR < 5
+#error "microMP3 requires ESP-IDF 5.0 or later (on Arduino, Arduino-ESP32 3.x)"
+#else
 #include "esp_memory_utils.h"
+#endif
 #define PVMP3_WINDOW_C_LINKAGE static
 #define PVMP3_WINDOW_C_NAME pvmp3_polyphase_filter_window_c
 #else

@@ -471,7 +471,9 @@ ESP-IDF compiles them with `-mfix-esp32-psram-cache-issue` so GCC fences stores
 that may hit PSRAM, which hand-written assembly cannot get, so there the assembly
 is named `pvmp3_polyphase_filter_window_xtensa()` and
 `pvmp3_polyphase_filter_window()` runs it only when the output buffer and the
-stack are both in internal RAM, and the C version otherwise. Defining
+stack are both in internal RAM, and the C version otherwise. That check uses
+`esp_memory_utils.h`, new in ESP-IDF 5.0, so the file stops an older ESP-IDF
+with the same `#error` as `mp3_decoder.cpp` instead of a missing header. Defining
 `MICRO_MP3_NO_ASM` for every language forces the C version.
 
 The arithmetic is the C version's: each product is `MULSH` (the high word of
