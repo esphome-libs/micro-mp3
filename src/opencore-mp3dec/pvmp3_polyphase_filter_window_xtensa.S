@@ -8,7 +8,9 @@
  *   a2 = synth_buffer, a3 = outPcm, a4 = numChannels (1 or 2)
  *
  * Same arithmetic as the C: each product is MULSH ((int64)a * b >> 32), the
- * sums are int32 starting at 0x20, and each output is CLAMPS(sum >> 6, 15).
+ * sums are int32 starting at 0x24 (0x28 for the j = 0 sum1: the rounding term
+ * 0x20 plus the truncation bias the C version explains), and each output is
+ * CLAMPS(sum >> 6, 15).
  * Integer addition wraps, so accumulating the products in a different order
  * changes nothing.
  *
@@ -82,9 +84,9 @@ WINDOW_FN:
     mulsh   a12, a12, a15
     mulsh   a15, a13, a15
     l32i    a13, a6, 768
-    addi    a10, a0, 32
+    addi    a10, a0, 36             /* sum1 = 0x24 + first product */
     l32i    a0, a7, 128
-    addi    a11, a14, 32
+    addi    a11, a14, 36            /* sum2 = 0x24 + first product */
     l32i.n  a14, a9, 8
     add.n   a11, a11, a12
     sub     a10, a10, a15
@@ -211,7 +213,7 @@ WINDOW_FN:
     l32i    a0, a2, 64
     mulsh   a14, a14, a15
     l32i.n  a5, a9, 8
-    addi    a10, a12, 32
+    addi    a10, a12, 40            /* j = 0 sum1 starts at 0x28 */
     l32i    a7, a2, 256
     mulsh   a0, a0, a5
     l32i.n  a8, a9, 12
@@ -219,7 +221,7 @@ WINDOW_FN:
     l32i    a12, a2, 384
     mulsh   a7, a7, a8
     l32i.n  a13, a9, 16
-    addi    a11, a0, 32
+    addi    a11, a0, 36             /* j = 0 sum2 starts at 0x24 */
     l32i    a14, a2, 320
     mulsh   a12, a12, a13
     l32i.n  a15, a9, 20
