@@ -333,13 +333,42 @@ double decode time. The other helpers already use a full 64-bit multiply, so
 rounding them is near-free (about 2% at 128 kbps, 4% at 320 kbps). Q32 feeds the
 synthesis filterbank, which dominates decode time and whose final output shift
 already rounds, so leaving it truncating keeps the speed and still clears the ISO
-limited-accuracy bound with wide margin.
+limited-accuracy bound with wide margin. The polyphase window, where most of the
+Q32 products are, cancels their average bias for free with its starting sums
+(see `pvmp3_polyphase_filter_window.cpp` below).
 
 ### `pvmp3_dct_16.cpp`, `pvmp3_dct_9.cpp`, `pvmp3_mdct_18.cpp`, `pvmp3_polyphase_filter_window.cpp` / `.h`, `pvmp3_normalize.h`
 
 Changed only by stripping the `#if defined(PV_ARM_*)` inline-assembly guards,
 leaving the C path each file already compiled. See "Platform-specific back-ends
-and build files" under Removed Files for the rationale.
+and build files" under Removed Files for the rationale. The window file has two
+further changes: the truncation compensation below and the Xtensa dispatch
+(see `pvmp3_polyphase_filter_window_xtensa.S`).
+
+### `pvmp3_polyphase_filter_window.cpp`: truncation compensation
+
+Each window output is a sum of `fxp_mac32_Q32` and `fxp_msb32_Q32` terms
+started at `0x20`, the rounding half of the final `>> 6`. The Q32 helpers
+truncate: `fxp_mac32_Q32` adds `floor(a*b)`, which averages half a unit low, and
+`fxp_msb32_Q32` subtracts it, adding a ceiling that averages half a unit high.
+Per output, each sum of the j loop takes 12 floors and 4 ceilings (-4 units of
+the 64 that make an output LSB), the j = 0 `sum1` 16 floors, one of whose
+coefficients is zero so the product is exact (-7.5), and the j = 0 `sum2`
+8 floors (-4). The sums now start at `0x24`, `0x28` and `0x24`, adding those
+back (`0x28` overshoots the -7.5 by half a unit, on output sample 0 only). The instructions are unchanged; only the constants differ (on RISC-V the
+j = 0 setup loads two constants instead of copying one, 2 bytes more code).
+
+Upstream's starting value left the whole decoder's output 1/16 LSB low on
+average. That is far too small to hear, but against the ISO references, which
+are also rounded to 16 bits, it moved enough samples across a rounding step to
+cost 4.4 dB on the median vector (0.5 dB on full-scale noise, up to 8.2 dB):
+Layer III conformance PSNR rose from 101.4-102.2 dB to 104.3-108.2 dB, and every vector's peak error is now 1 LSB. Measured inside the
+window against the exact 64-bit sums, the bias was the same on every signal
+tried (music at three bitrates, full-scale and -40 dB noise, a sweep, a chord,
+1 kHz at -60 and -90 dB, clicks, a fade, silence), and against ffmpeg's float
+decoder the mean output error fell from -0.068 to about -0.003 LSB on all of
+them. The conformance run now gates this mean error (`MAX_BIAS`, +/-0.02 LSB
+over all gated vectors).
 
 ### `pvmp3_getbits.h`
 
@@ -403,7 +432,7 @@ scalefactor part, from a Q31 mantissa of `2^(-(i % 3)/3)` and a Q32 reciprocal
 of n, and kept as a 31-bit multiplier and a shift. Each sample is then one
 32 x 32 -> 64-bit multiply and a rounding shift into the filterbank's input
 format (1.0 = 2^24). This is a fixed-point approximation, about 1/512 of a PCM
-LSB from exact; the ISO vectors land at 101.5-105.2 dB PSNR with a 1-2 LSB peak
+LSB from exact; the ISO vectors land at 105.4-112.4 dB PSNR with a 1 LSB peak
 error. Scalefactor index 63, which the standard leaves undefined, extends the
 series (2^-20, silence).
 
@@ -478,7 +507,9 @@ with the same `#error` as `mp3_decoder.cpp` instead of a missing header. Definin
 
 The arithmetic is the C version's: each product is `MULSH` (the high word of
 the 64-bit product, as `fxp_mac32_Q32()` computes it), the sums are int32
-starting at `0x20`, and each output is `CLAMPS(sum >> 6, 15)`. Only the order
+starting at the C version's values (`0x24`, and `0x28` for the j = 0 `sum1`,
+folded into the `addi` that takes each sum's first product), and each output is
+`CLAMPS(sum >> 6, 15)`. Only the order
 the products are added in differs, which wrapping integer addition makes
 irrelevant, so the output is bit-identical. The C build spills one of the two
 sums to the stack and reloads coefficients; the assembly keeps both sums, all

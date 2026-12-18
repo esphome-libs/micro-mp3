@@ -31,6 +31,9 @@
  * once shifted.
  *
  * PSNR = 10*log10(32767^2 / MSE), MSE averaged over interleaved int16 samples.
+ * It also prints the mean signed error (bias) and the sum and count behind it,
+ * so run_conformance.sh can gate the mean over all gated vectors together: one
+ * vector's mean is too noisy to gate on its own (some are a single frame).
  *
  * The gate mirrors ISO/IEC 11172-4 "full accuracy": an RMS bound (checked here as
  * PSNR, default 96 dB) plus a peak bound on the absolute sample difference
@@ -58,7 +61,8 @@ using conformance::read16le;
 struct Metrics {
     double psnr;
     int max_diff;
-    size_t compared;  // interleaved int16 samples compared
+    size_t compared;     // interleaved int16 samples compared
+    long long diff_sum;  // sum of signed (decoded - reference) differences
 };
 
 // Compare decoded vs reference starting at decoded-sample `offset`, over at most
@@ -78,6 +82,7 @@ Metrics compare_at(const std::vector<int16_t>& dec, const std::vector<uint8_t>& 
         }
         const int a = dec[static_cast<size_t>(di)];
         const int b = read16le(&ref[i * sizeof(int16_t)]);
+        m.diff_sum += a - b;
         const int d = std::abs(a - b);
         if (d > m.max_diff) {
             m.max_diff = d;
@@ -180,10 +185,14 @@ int main(int argc, char* argv[]) {
 
     std::printf(
         "%-44s rate=%u ch=%u dec/ch=%zu ref/ch=%zu errs=%zu | "
-        "PSNR@0=%.2f maxdiff@0=%d | off=%d PSNR=%.2f maxdiff=%d | %s\n",
+        "PSNR@0=%.2f maxdiff@0=%d | off=%d PSNR=%.2f maxdiff=%d | "
+        "bias=%+.4f diffsum=%lld n=%zu | %s\n",
         base, sample_rate, channels, pcm.size() / (channels ? channels : 1),
         ref_count / (channels ? channels : 1), decode_errors, at0.psnr, at0.max_diff,
-        best_offset, best.psnr, best.max_diff, status);
+        best_offset, best.psnr, best.max_diff,
+        best.compared ? static_cast<double>(best.diff_sum) / static_cast<double>(best.compared)
+                      : 0.0,
+        best.diff_sum, best.compared, status);
 
     if (no_data) {
         return 0;  // out of scope for this decoder, not a conformance failure
