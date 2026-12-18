@@ -65,7 +65,7 @@ if(ESP_IDF_BUILD)
 # ==============================================================================
 
 else()
-    project(micro_mp3 VERSION 0.6.0 LANGUAGES CXX)
+    project(micro_mp3 VERSION 0.6.1 LANGUAGES CXX)
 
     # Optional Layer I and II decoding (the ESP-IDF build takes it from
     # Kconfig, CONFIG_MICRO_MP3_LAYER12). Off by default, as there.
