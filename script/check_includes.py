@@ -74,7 +74,8 @@ EXCLUDE_DIRS = ["src/opencore-mp3dec"]
 EXCLUDE_BASENAMES = []
 
 # Headers the engine must not report (suffix regexes for --ignore-headers).
-IGNORE_HEADERS = ["sdkconfig.h", "stdlib.h", "_abort.h", "_endian.h"]
+# symbol_prefix.h only renames symbols and is reached through the decoder headers.
+IGNORE_HEADERS = ["sdkconfig.h", "stdlib.h", "_abort.h", "_endian.h", "symbol_prefix.h"]
 
 # Project include roots appended to every invocation. Files without a
 # compile-db entry (headers, ESP-only sources, tests the build didn't compile)
