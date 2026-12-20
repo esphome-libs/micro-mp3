@@ -20,8 +20,12 @@
  * (the minimum), 7, 32 (one polyphase synthesis time step), 33, 100, 441
  * (10 ms at 44.1 kHz) and 1 and 32 frames short of an MP3 frame, each fed the
  * whole bitstream, plus a 33-frame buffer fed 37 bytes at a time, which is
- * compared with a whole-frame decode fed the same chunks. Every decode drains
- * its pending output with a null input after the last chunk.
+ * compared with a whole-frame decode fed the same chunks. Polled decodes, with
+ * a call with no input after every chunk (as a caller that polls for output
+ * while its input arrives), must match the unpolled decodes fed the same
+ * chunks: whole-frame and 33-frame buffers fed 37 bytes at a time, and a
+ * whole-frame buffer fed 5 bytes at a time. Every decode drains its pending
+ * output with a null input after the last chunk.
  *
  * Prints one line ending in a status:
  *   PASS      every small-buffer decode matched its reference
@@ -45,7 +49,8 @@
 
 namespace {
 
-constexpr size_t SMALL_CHUNK = 37;  // input bytes per call for the chunked run
+constexpr size_t SMALL_CHUNK = 37;  // input bytes per call for the chunked runs
+constexpr size_t TINY_CHUNK = 5;    // input bytes per call for the tiny polled run
 
 // Index of the first differing sample, or the shorter length if one is a prefix
 size_t first_difference(const std::vector<int16_t>& a, const std::vector<int16_t>& b) {
@@ -92,33 +97,45 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    std::vector<int16_t> tiny_ref;
+    conformance::DecodeInfo tiny_ref_info;
+    if (!conformance::decode_all(bitstream, tiny_ref, tiny_ref_info, 0, TINY_CHUNK)) {
+        std::printf("%-44s tiny-chunk whole-frame reference errored | FAIL\n", base);
+        return 1;
+    }
+
     struct Run {
         size_t frames;
         size_t chunk;
         const std::vector<int16_t>* expected;
+        bool polls;
     };
     const size_t spf = ref_info.samples_per_frame;
     const Run runs[] = {
-        {1, SIZE_MAX, &ref},
-        {7, SIZE_MAX, &ref},
-        {32, SIZE_MAX, &ref},
-        {33, SIZE_MAX, &ref},
-        {100, SIZE_MAX, &ref},
-        {441, SIZE_MAX, &ref},
-        {spf - 1, SIZE_MAX, &ref},
-        {spf - 32, SIZE_MAX, &ref},
-        {33, SMALL_CHUNK, &chunked_ref},
+        {1, SIZE_MAX, &ref, false},
+        {7, SIZE_MAX, &ref, false},
+        {32, SIZE_MAX, &ref, false},
+        {33, SIZE_MAX, &ref, false},
+        {100, SIZE_MAX, &ref, false},
+        {441, SIZE_MAX, &ref, false},
+        {spf - 1, SIZE_MAX, &ref, false},
+        {spf - 32, SIZE_MAX, &ref, false},
+        {33, SMALL_CHUNK, &chunked_ref, false},
+        {0, SMALL_CHUNK, &chunked_ref, true},
+        {33, SMALL_CHUNK, &chunked_ref, true},
+        {0, TINY_CHUNK, &tiny_ref, true},
     };
 
     for (const Run& run : runs) {
         std::vector<int16_t> pcm;
         conformance::DecodeInfo info;
-        const bool ok = conformance::decode_all(bitstream, pcm, info, run.frames, run.chunk);
+        const bool ok =
+            conformance::decode_all(bitstream, pcm, info, run.frames, run.chunk, run.polls);
         if (!ok || pcm != *run.expected) {
-            std::printf("%-44s frames=%zu chunk=%zu: %s, %zu samples vs %zu, first difference "
-                        "at %zu | FAIL\n",
-                        base, run.frames, run.chunk, ok ? "differs" : "errored", pcm.size(),
-                        run.expected->size(), first_difference(pcm, *run.expected));
+            std::printf("%-44s frames=%zu chunk=%zu polls=%d: %s, %zu samples vs %zu, first "
+                        "difference at %zu | FAIL\n",
+                        base, run.frames, run.chunk, run.polls ? 1 : 0, ok ? "differs" : "errored",
+                        pcm.size(), run.expected->size(), first_difference(pcm, *run.expected));
             return 1;
         }
     }

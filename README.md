@@ -16,6 +16,7 @@ Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from Open
 - **Gapless trimming**: Automatically removes encoder delay and end padding from Layer III files with a Xing/Info/LAME header, so output length matches the source audio.
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback.
 - **MPEG version support**: MPEG 1 (44.1/48/32kHz), MPEG 2 (22.05/24/16kHz), and MPEG 2.5 (11.025/12/8kHz) Layer III
+- **Free format**: Streams whose headers carry no bitrate (bitrate index 0, as `lame --freeformat` writes), in Layer III and, when built in, Layers I and II, with frames up to 766 bytes (894 with Layers I and II built in; about 234 kbps at 44.1 kHz) and bitrates up to the layer's highest standard one. The frame length is measured from the headers that follow (see [Free Format](#free-format)).
 - **Optional Layer I and II**: MPEG 1 and MPEG 2 Layer I (`.mp1`) and Layer II (`.mp2`, as in DAB and DVB broadcast audio), off by default (see [Layer I and II](#layer-i-and-ii))
 - **VBR compatible**: Bitrate reported per-frame from decoded header data
 - **Probe on first frame**: Stream format (sample rate, channel count, bitrate) determined automatically from the first decoded frame before any PCM is written to the caller's buffer
@@ -103,7 +104,7 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `get_channels()` | Output channel count: 1 (mono) or 2 (stereo); 0 until first decode |
 | `get_bit_depth()` | Always 16 |
 | `get_bytes_per_sample()` | Always 2 |
-| `get_bitrate()` | Bitrate in kbps (e.g., 128); may vary frame-to-frame for VBR |
+| `get_bitrate()` | Bitrate in kbps (e.g., 128); may vary frame-to-frame for VBR. For free format, the bitrate the measured frame length gives, rounded to the nearest kbps |
 | `get_version()` | MPEG version: `MP3_MPEG1`, `MP3_MPEG2`, or `MP3_MPEG2_5` |
 | `get_layer()` | MPEG audio layer: 1, 2, or 3 (always 3 unless built with Layer I and II; 0 until first decode) |
 | `get_samples_per_frame()` | PCM samples per channel per frame (1152 for Layer II and MPEG1 Layer III, 576 for MPEG2/2.5 Layer III, 384 for Layer I; 0 until first decode) |
@@ -140,7 +141,19 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 
 ### Joining a Stream Partway
 
-Random bytes sometimes look like a frame header. So the stream's first header, and any header that would change the stream's format (layer, MPEG version, sample rate or channel count), is accepted only when the 4 bytes after its frame are a header of the same format or the start of a tag. Joining a radio stream mid-frame, or losing bytes mid-stream, then does not report a false format, decode a frame of junk, or report `MP3_STREAM_INFO_CHANGED` for the real one. `MP3_STREAM_INFO_READY` therefore needs the input to reach 4 bytes past the first frame; when a call's input is shorter, the frame is copied into the internal buffer and reported later. A one-frame input is reported by the first call with no input (see "Drain after the last input" under [Small Output Buffers](#small-output-buffers)). A format change still unconfirmed when the input ends is not taken: the stream ends with `MP3_OK`, as with other trailing junk.
+Random bytes sometimes look like a frame header. So the stream's first header, and any header that would change the stream's format (layer, MPEG version, sample rate or channel count), is accepted only when the 4 bytes after its frame are a header of the same format or the start of a tag. Joining a radio stream mid-frame, or losing bytes mid-stream, then does not report a false format, decode a frame of junk, or report `MP3_STREAM_INFO_CHANGED` for the real one. `MP3_STREAM_INFO_READY` therefore needs the input to reach 4 bytes past the first frame; when a call's input is shorter, the frame is copied into the internal buffer and reported later. A one-frame input is reported by the first call with no input (see "Drain after the last input" under [Small Output Buffers](#small-output-buffers)), except in free format, whose single frame has no next header to measure its length by (see [Free Format](#free-format)). A format change still unconfirmed when the input ends is not taken: the stream ends with `MP3_OK`, as with other trailing junk.
+
+### Free Format
+
+A free-format header (bitrate index 0, as `lame --freeformat` writes) gives no frame length, so the decoder measures it. It looks for the next header with the same layer, MPEG version, protection bit, sample rate and channel count, also free format, at lengths from the shortest frame that holds its header and side information up to the frame length of the layer's highest standard bitrate.
+
+Random bytes repeat a header-like pattern now and then, so the frames after a candidate must end on such headers too, as many as fit the input buffer (`MP3_INPUT_BUFFER_SIZE`), up to 8, and at least two. The run may end early at a tag, at a header of another format or bitrate that the header after its own frame bears out, or at the end of the input. It may also end at bytes that start no frame after four frames, as lost bytes do, but not once a header-like pattern has been rejected: that marks junk, and a candidate then needs all 8. A candidate whose first frame holds a standard header, confirmed by the header after its frame, is a pattern repeated in a standard stream's frames (some streams carry such patterns in ancillary data), and the standard stream is taken. Measuring also confirms the header, as for [Joining a Stream Partway](#joining-a-stream-partway). `MP3_STREAM_INFO_READY` for a free-format stream can therefore need up to `MP3_INPUT_BUFFER_SIZE` bytes of input.
+
+Two frames must fit the input buffer, so a frame can be at most 766 bytes (894 with Layers I and II built in), and no longer than the layer's highest standard bitrate gives (MPEG 1: 320 kbps for Layer III, 384 for Layer II, 448 for Layer I; MPEG 2 and 2.5: 160 for Layers II and III, 256 for Layer I). For Layer III that is up to about 234 kbps at 44.1 kHz (273 with Layers I and II), 255 at 48 kHz (298) and 85 at 8 kHz (99). ISO 11172-3 does not require free format above the highest standard bitrate; lame writes it up to 640 kbps. Longer frames are not decoded: such a stream gives no audio and no error.
+
+The length is measured once per stream, kept across resynchronizations, and later frames decode like any other, zero-copy included. When the 4 bytes after a frame start no frame or tag, the frame is measured again: bytes may have been lost, or a free-format stream of the same format but another bitrate may have begun. If no other length fits within the input buffer, the frame decodes with the stream's length. Measuring needs the next frame to be there, so a free-format input of a single frame gives no audio; two frames or more decode.
+
+A call with no input decides as little as it can, since the caller may just have no new bytes yet. It accepts a run of frames that ends exactly at the end of the buffered bytes and rejects nothing. It decodes a frame held with the stream's length when the whole frame is buffered but not the 4 bytes after it (the stream's last frame), unless what is buffered already shows the length stale: bytes after it that start no frame or tag, or the stream's next header inside it. So trailing bytes after the last frame that are shorter than the input buffer lose that frame, and where a stream's frames get longer (two free-format files of the same format joined), a caller that polls between small pieces of input can lose a frame at the join.
 
 ### Small Output Buffers
 
@@ -277,7 +290,7 @@ Total internal allocation: ~22.8KB (decoder state + input buffer), made on the f
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and a mid-stream layer change, and output buffers smaller than an MP3 frame, which must give byte-identical output.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and a mid-stream layer change, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests
@@ -287,7 +300,7 @@ cmake -DENABLE_SANITIZERS=ON -B build && cmake --build build
 
 The test, conformance, fuzz and `mp3_to_wav` builds turn on Layer I and II decoding (`MICRO_MP3_LAYER12`) so it is exercised; configure the tests with `-DMICRO_MP3_LAYER12=OFF` to test the default build, where Layer I and II streams must be rejected. CI runs both.
 
-Fixtures are checked into `tests/data/`; regenerate them with `tests/generate_test_data.sh` (needs ffmpeg with libmp3lame). The host tool can also be run directly under AddressSanitizer and UBSan:
+Fixtures are checked into `tests/data/`; regenerate them with `tests/generate_test_data.sh` (needs ffmpeg with libmp3lame and the lame CLI). The host tool can also be run directly under AddressSanitizer and UBSan:
 
 ```bash
 cd host_examples/mp3_to_wav

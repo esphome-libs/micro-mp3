@@ -10,7 +10,10 @@
 # With --partial, runs the partial-output check instead of the accuracy gate:
 # each vector is decoded with output buffers smaller than an MP3 frame, under
 # AddressSanitizer and UndefinedBehaviorSanitizer, and must match the
-# whole-frame decode byte for byte (see partial.cpp).
+# whole-frame decode byte for byte (see partial.cpp). MICRO_MP3_LAYER12=OFF in
+# the environment builds that check without Layer I and II decoding (the
+# library's default configuration), where every Layer I and II vector must be
+# rejected.
 set -euo pipefail
 
 MODE="gate"
@@ -52,8 +55,12 @@ JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 
 # --- partial-output check --------------------------------------------------------
 if [ "$MODE" = "partial" ]; then
-    cmake -B build-partial -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON >/dev/null
-    cmake --build build-partial -j"$JOBS" >/dev/null
+    LAYER12="${MICRO_MP3_LAYER12:-ON}"
+    PARTIAL_BUILD="build-partial"
+    [ "$LAYER12" = "ON" ] || PARTIAL_BUILD="build-partial-l3only"
+    cmake -B "$PARTIAL_BUILD" -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON \
+        -DMICRO_MP3_LAYER12="$LAYER12" >/dev/null
+    cmake --build "$PARTIAL_BUILD" -j"$JOBS" >/dev/null
 
     # A hung decode fails the vector instead of stalling the run
     TIMEOUT=()
@@ -65,14 +72,18 @@ if [ "$MODE" = "partial" ]; then
 
     # Only a clean decoder rejection (REJECTED) or a stream with no audio (EMPTY)
     # is skipped, and only for the vectors listed here, which are expected to
-    # give no audio: free format (rejected by design), metadata-only and
-    # adversarial streams, a lone Layer II frame followed by junk, and
-    # l3-nonstandard-big-iscf, whose scattered headers are never followed by
-    # another (a stream's first header must be confirmed by the next one). Any
-    # other vector that comes out EMPTY or REJECTED fails, so a decoder that
-    # stops producing audio for a whole layer cannot pass. A crash, a sanitizer report, a timeout or
-    # any other nonzero exit fails the vector, whatever it printed.
-    EXPECT_EMPTY_RE='fl1_fl2_ff|free_format|he_free|big-iscf|id3v2-only|sideinfo-size|nonstandard-small|vbrtag-(corrupted|empty|noframes|only|oob-read)|ILL2_overalloc2'
+    # give no audio: metadata-only and adversarial streams (among them
+    # l3-nonstandard-big-iscf, junk dense with free-format header patterns that
+    # never line up for a run of frames), and a lone Layer II frame followed by
+    # junk. Any other vector that comes out EMPTY or REJECTED
+    # fails, so a decoder that stops producing audio for a whole layer cannot
+    # pass. A crash, a sanitizer report, a timeout or any other nonzero exit
+    # fails the vector, whatever it printed.
+    EXPECT_EMPTY_RE='big-iscf|id3v2-only|sideinfo-size|nonstandard-small|vbrtag-(corrupted|empty|noframes|only|oob-read)|ILL2_overalloc2'
+    if [ "$LAYER12" != "ON" ]; then
+        # Without Layer I and II decoding their vectors give no audio
+        EXPECT_EMPTY_RE="$EXPECT_EMPTY_RE|^l1-|^l2-|^ILL2_|^ILL4_"
+    fi
     fail=0
     passed=0
     skipped=0
@@ -83,7 +94,7 @@ if [ "$MODE" = "partial" ]; then
         [ -e "$b" ] || continue
         name="$(basename "$b")"
         status=0
-        line="$(${TIMEOUT[@]+"${TIMEOUT[@]}"} ./build-partial/partial "$b" 2>&1)" || status=$?
+        line="$(${TIMEOUT[@]+"${TIMEOUT[@]}"} "./$PARTIAL_BUILD/partial" "$b" 2>&1)" || status=$?
         echo "$line"
         if [ "$status" -ne 0 ]; then
             echo "$name: exited with status $status | FAIL"
@@ -141,10 +152,13 @@ MAX_DIFF="${MAX_DIFF:-2}"
 
 # Vectors excluded from the accuracy gate, with the reason:
 #   *sideinfo*          -- intentionally malformed (robustness, not accuracy)
-#   l3-he_free          -- free-format, rejected by design (NODATA)
-#   l2-nonstandard-free_format, l2-nonstandard-fl1_fl2_ff
-#                       -- free format (Layer II and Layer I), rejected by
-#                          design (NODATA)
+#   l2-nonstandard-free_format
+#                       -- l2-fl10 with every header's bitrate index set to 0
+#                          (free format) and the CRC words left as they were.
+#                          The CRC covers the bitrate index, so every frame
+#                          fails it and is muted, as a CRC-protected frame is;
+#                          the reference (minimp3) checks no CRCs. A build
+#                          patched to skip the CRC check matches at 105.6 dB.
 #   *vbrtag-oob-read    -- adversarial OOB regression vector (NODATA)
 #
 # ILL2_overalloc2 has an empty reference (a lone Layer II frame followed by junk
@@ -161,13 +175,23 @@ MAX_DIFF="${MAX_DIFF:-2}"
 # section in its native channel layout, so it matches the ISO reference exactly
 # (101.8 dB at off=0).
 #
+# l3-he_free (free-format Layer III) is NOT excluded: free-format frames are
+# measured from the next header and decode like any other. Its reference stops
+# a frame short of the stream's end, so the decode is one frame longer.
+#
+# l2-nonstandard-fl1_fl2_ff is NOT excluded: three free-format Layer I frames at
+# 32 kHz, then free-format Layer I frames at 44.1 kHz. The decoder reports the
+# sample rate change and decodes both; the reference holds only the 44.1 kHz
+# frames, which the harness finds within the decode by its alignment search (an
+# exact match). The 32 kHz frames are compared against nothing.
+#
 # l3-sin1k0db (plain) is NOT excluded: micro_mp3 decodes it bit-exactly, but its
 # ISO reference is pre-trimmed by 2 frames and the plain vector carries no
 # gapless metadata, so the decoder emits 2 untrimmed lead-in frames and the
 # harness aligns via its +/-2-frame search (101.7 dB at off=+2 frames). The
 # LAME-tagged twin of the same audio aligns at offset 0 once gapless trimming
 # removes those frames.
-EXCLUDE_RE='sideinfo|he_free|free_format|fl1_fl2_ff|vbrtag-oob-read'
+EXCLUDE_RE='sideinfo|nonstandard-free_format|vbrtag-oob-read'
 
 fail=0
 gated=0

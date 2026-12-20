@@ -189,9 +189,17 @@ jobs:
 
       # Decodes every Layer I/II/III vector with output buffers smaller than an MP3
       # frame (1 to frame-minus-1 frames, plus 37-byte input chunks; see partial.cpp),
-      # sanitized, and requires PCM byte-identical to the whole-frame decode.
+      # sanitized, and requires PCM byte-identical to the whole-frame decode, and
+      # polled decodes (a call with no input after every chunk) identical to the
+      # unpolled ones.
       - name: Build and run partial-output check
         run: ./tests/conformance/run_conformance.sh --partial
+
+      # The same check without Layer I and II decoding, the library's default
+      # configuration: its smaller input buffer changes how free-format frames
+      # are measured
+      - name: Build and run partial-output check, Layer III only
+        run: MICRO_MP3_LAYER12=OFF ./tests/conformance/run_conformance.sh --partial
 
   fuzz:
     name: Fuzz build

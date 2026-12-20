@@ -115,6 +115,11 @@ static const Fixture FIXTURES[] = {
     {"sine_mono_24000_8kbps.mp3", 24000, 1, micro_mp3::MP3_MPEG2, 0, 36000, true, 3},
     {"sine_stereo_44100_vbr.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 0, 88200, true, 3},
     {"sine_stereo_44100_noxing.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 0, false, 3},
+    // Free format (lame --freeformat): the bitrate comes from the frame length
+    {"sine_stereo_44100_free.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 150, 88200, true, 3},
+    {"sine_mono_22050_free.mp3", 22050, 1, micro_mp3::MP3_MPEG2, 40, 0, false, 3},
+    // Below the lowest bitrate in the MPEG1 Layer III table (32 kbps)
+    {"sine_mono_44100_free16.mp3", 44100, 1, micro_mp3::MP3_MPEG1, 16, 0, false, 3},
 #ifdef MICRO_MP3_LAYER12
     // Layer II: MPEG1 stereo, and MPEG2 LSF mono (ffmpeg writes no CRC)
     {"sine_stereo_44100_l2.mp2", 44100, 2, micro_mp3::MP3_MPEG1, 192, 0, false, 2},
@@ -140,7 +145,6 @@ struct DecodeOutput {
     size_t info_ready_events{0};   // count of MP3_STREAM_INFO_READY returns
     size_t info_bytes_consumed{0}; // bytes_consumed reported on the info return
     size_t decode_errors{0};       // count of recoverable MP3_DECODE_ERROR returns
-    // cppcheck-suppress unusedStructMember ; read only by MICRO_MP3_LAYER12 tests
     size_t info_changed_events{0}; // MP3_STREAM_INFO_CHANGED returns (decode_with_empty_polls)
 };
 
@@ -223,6 +227,54 @@ static DecodeOutput reference_decode(const std::string& name) {
     }
     Mp3Decoder dec;
     return decode_stream(dec, data.data(), data.size());
+}
+
+// Like decode_stream, but after every chunk the caller also makes a call with
+// no input, as a caller polling a buffer that has nothing new yet would. An
+// empty call must not be taken for the end of the stream while a frame is
+// still arriving. With `polls` false only the final drain is an empty call.
+// MP3_STREAM_INFO_CHANGED is passed over (the tests using it keep the channel
+// count).
+static DecodeOutput decode_with_empty_polls(const std::vector<uint8_t>& data, size_t chunk,
+                                            bool polls = true) {
+    DecodeOutput out;
+    Mp3Decoder dec;
+    std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+    size_t off = 0;
+    for (size_t calls = 0; calls < 64 * (data.size() + 1024); calls++) {
+        const bool poll = polls ? (calls % 2) == 1 : off >= data.size();
+        const size_t avail = poll ? 0 : std::min(chunk, data.size() - off);
+        size_t consumed = 0;
+        size_t samples = 0;
+        Mp3Result r = dec.decode(avail > 0 ? data.data() + off : nullptr, avail,
+                                 reinterpret_cast<uint8_t*>(buf.data()),
+                                 buf.size() * sizeof(int16_t), consumed, samples);
+        off += consumed;
+        if (r == micro_mp3::MP3_STREAM_INFO_READY) {
+            out.info_ready_events++;
+            out.channels = dec.get_channels();
+            out.sample_rate = dec.get_sample_rate();
+            continue;
+        }
+        if (r == micro_mp3::MP3_DECODE_ERROR) {
+            out.decode_errors++;
+            continue;
+        }
+        if (r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+            out.info_changed_events++;
+            continue;
+        }
+        if (r < 0) {
+            out.errored = true;
+            return out;
+        }
+        out.pcm.insert(out.pcm.end(), buf.data(), buf.data() + samples * out.channels);
+        if (off >= data.size() && consumed == 0 && samples == 0 && poll) {
+            return out;  // input used up and an empty call made no progress
+        }
+    }
+    out.errored = true;
+    return out;
 }
 
 static bool outputs_equal(const DecodeOutput& a, const DecodeOutput& b) {
@@ -632,6 +684,20 @@ static bool test_chunked_invariance() {
                 return false;
             }
         }
+
+        // A caller that polls for output while its input arrives (a call with
+        // no input between the pieces) gets the same output: an empty call
+        // decides nothing a later piece could contradict
+        for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(97)}) {
+            const DecodeOutput polled = decode_with_empty_polls(data, chunk);
+            if (polled.errored || polled.info_ready_events != 1 || polled.pcm != ref.pcm) {
+                std::printf("    polled mismatch: %s chunk=%zu (errored=%d ready=%zu, ref %zu vs "
+                            "%zu)\n",
+                            fx.file, chunk, polled.errored ? 1 : 0, polled.info_ready_events,
+                            ref.pcm.size(), polled.pcm.size());
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -652,6 +718,9 @@ static bool test_decode_accuracy() {
         {"sine_mono_44100.mp3", 44100, 1, {600.0, 0.0}},
         {"sine_stereo_22050.mp3", 22050, 2, {400.0, 1500.0}},
         {"sine_mono_24000_8kbps.mp3", 24000, 1, {440.0, 0.0}},
+        {"sine_stereo_44100_free.mp3", 44100, 2, {500.0, 1700.0}},
+        {"sine_mono_22050_free.mp3", 22050, 1, {440.0, 0.0}},
+        {"sine_mono_44100_free16.mp3", 44100, 1, {600.0, 0.0}},
 #ifdef MICRO_MP3_LAYER12
         {"sine_stereo_44100_l2.mp2", 44100, 2, {500.0, 1700.0}},
         {"sine_mono_24000_l2.mp2", 24000, 1, {440.0, 0.0}},
@@ -1388,6 +1457,341 @@ static bool test_format_confirmation() {
     return true;
 }
 
+// A copy of a Layer III stream with every frame header's bitrate index set to 0
+// (free format). The frames keep their lengths, so the decoder must measure
+// them from the headers after them and decode the copy exactly as the original.
+static std::vector<uint8_t> make_free_format_copy(const std::vector<uint8_t>& mp3) {
+    std::vector<uint8_t> out = mp3;
+    size_t pos = 0;
+    while (pos < out.size()) {
+        const size_t len = frame_length_at(out.data() + pos, out.size() - pos);
+        if (len == 0 || pos + len > out.size()) {
+            break;
+        }
+        out[pos + 2] &= 0x0F;
+        pos += len;
+    }
+    return out;
+}
+
+// Start offsets of the frames of a Layer III stream with fixed-length
+// frames (CBR, or free format once the first gap is known), from its headers
+static std::vector<size_t> frame_starts(const std::vector<uint8_t>& mp3) {
+    std::vector<size_t> starts;
+    size_t pos = 0;
+    while (pos + 4 <= mp3.size()) {
+        const size_t len = frame_length_at(mp3.data() + pos, mp3.size() - pos);
+        if (len == 0) {
+            break;
+        }
+        starts.push_back(pos);
+        pos += len;
+    }
+    return starts;
+}
+
+// Free-format streams (bitrate index 0): each frame's length is measured from
+// the next header, once per stream, and the stream decodes like any other
+static bool test_free_format() {
+    const std::vector<uint8_t> noxing = read_file("sine_stereo_44100_noxing.mp3");
+    CHECK(!noxing.empty());
+    const std::vector<uint8_t> free_copy = make_free_format_copy(noxing);  // 417/418 bytes
+    const std::vector<size_t> starts = frame_starts(noxing);
+    CHECK(starts.size() > 20);
+    const DecodeOutput noxing_ref = reference_decode("sine_stereo_44100_noxing.mp3");
+    CHECK(!noxing_ref.errored);
+
+    // A free-format copy of a standard stream decodes exactly as the original,
+    // with the bitrate measured from the frame length, however the input
+    // comes, empty calls between the pieces included
+    {
+        CHECK(free_copy != noxing);
+        CHECK_EQ(free_copy[2] >> 4, 0);
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(1), static_cast<size_t>(97),
+                             static_cast<size_t>(4096)}) {
+            Mp3Decoder dec;
+            DecodeOutput out = decode_stream(dec, free_copy.data(), free_copy.size(), chunk);
+            if (out.errored || out.decode_errors != 0 || !outputs_equal(out, noxing_ref)) {
+                std::printf("    free copy chunk=%zu: errored=%d derr=%zu, %zu vs %zu samples\n",
+                            chunk, out.errored ? 1 : 0, out.decode_errors, out.pcm.size(),
+                            noxing_ref.pcm.size());
+                return false;
+            }
+            CHECK_EQ(out.bitrate, 128);
+            CHECK_EQ(dec.get_bitrate(), 128);
+        }
+        for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(97)}) {
+            const DecodeOutput polled = decode_with_empty_polls(free_copy, chunk);
+            CHECK(!polled.errored);
+            CHECK_EQ(polled.info_ready_events, 1);
+            CHECK(polled.pcm == noxing_ref.pcm);
+        }
+    }
+
+    // Short free-format inputs: one frame has no next header to measure by
+    // and gives no audio; two frames and more decode whole
+    for (size_t frames = 1; frames <= 3; frames++) {
+        const std::vector<uint8_t> part(
+            free_copy.begin(), free_copy.begin() + static_cast<std::ptrdiff_t>(starts[frames]));
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            const FormatEvents ev = decode_format_events(part.data(), part.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.ready_events, frames > 1 ? 1 : 0);
+            CHECK_EQ(ev.samples, frames > 1 ? frames * 1152 : 0);
+        }
+    }
+
+    // Junk before a free-format stream's last two frames. The frame before
+    // the junk ends on no header, so its length is measured again. Within the
+    // larger search of a build with Layers I and II, a longer length could
+    // still fit when the input ends, and a call with no input decides nothing
+    // (it may just be a caller with no new bytes yet), so that one frame is
+    // lost. The smaller search of a Layer III-only build already shows no
+    // other length fits, and the frame decodes with the stream's length. The
+    // resync keeps the measured length, so the two frames after the junk
+    // decode, and everything before matches the undamaged stream.
+    {
+        std::vector<uint8_t> damaged = free_copy;
+        const std::vector<uint8_t> junk = {0x11, 0x22, 0x33, 0x44, 0x55};
+        damaged.insert(damaged.begin() + static_cast<std::ptrdiff_t>(starts[starts.size() - 2]),
+                       junk.begin(), junk.end());
+        const size_t kept = (starts.size() - 3) * 1152 * 2;  // Frames before the one lost
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(1), static_cast<size_t>(97)}) {
+            Mp3Decoder dec;
+            const DecodeOutput out = decode_stream(dec, damaged.data(), damaged.size(), chunk);
+            CHECK(!out.errored);
+#ifdef MICRO_MP3_LAYER12
+            CHECK_EQ(out.pcm.size(), noxing_ref.pcm.size() - 1152 * 2);
+            CHECK(std::equal(out.pcm.begin(), out.pcm.begin() + static_cast<std::ptrdiff_t>(kept),
+                             noxing_ref.pcm.begin()));
+#else
+            (void)kept;
+            CHECK(outputs_equal(out, noxing_ref));
+#endif
+        }
+    }
+
+    // A short input whose first header is free-format junk, before a
+    // standard stream too short to fill the search: once the input ends, the
+    // junk is dropped for the whole confirmed frame behind it
+    {
+        const std::vector<uint8_t> three(noxing.begin(),
+                                         noxing.begin() + static_cast<std::ptrdiff_t>(starts[3]));
+        Mp3Decoder ref_dec;
+        const DecodeOutput ref = decode_stream(ref_dec, three.data(), three.size());
+        CHECK(!ref.errored);
+        CHECK_EQ(ref.pcm.size(), 3U * 1152 * 2);
+        std::vector<uint8_t> data = {0x12, 0xFF, 0xFB, 0x00, 0x44, 0x55, 0x66};
+        data.insert(data.end(), three.begin(), three.end());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            Mp3Decoder dec;
+            const DecodeOutput out = decode_stream(dec, data.data(), data.size(), chunk);
+            CHECK(!out.errored);
+            CHECK(outputs_equal(out, ref));
+        }
+    }
+
+    // A free-format stream, then one of another format: the change is
+    // reported once and both streams decode whole, the second measured anew
+    {
+        const std::vector<uint8_t> stereo = read_file("sine_stereo_44100_free.mp3");
+        const std::vector<uint8_t> mono = read_file("sine_mono_22050_free.mp3");
+        CHECK(!stereo.empty() && !mono.empty());
+        const DecodeOutput stereo_ref = reference_decode("sine_stereo_44100_free.mp3");
+        const DecodeOutput mono_ref = reference_decode("sine_mono_22050_free.mp3");
+        CHECK(!stereo_ref.errored && !mono_ref.errored);
+        std::vector<uint8_t> both = stereo;
+        both.insert(both.end(), mono.begin(), mono.end());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97), static_cast<size_t>(4096)}) {
+            const FormatEvents ev = decode_format_events(both.data(), both.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.ready_events, 1);
+            CHECK_EQ(ev.changed_events, 1);
+            CHECK_EQ(ev.samples, stereo_ref.pcm.size() / 2 + mono_ref.pcm.size());
+        }
+    }
+
+    // Two free-format streams of the same format but different frame lengths:
+    // no format change. The second stream's first header gets the first's
+    // length, which does not end on a frame, so it is measured again: every
+    // frame of both streams decodes (the second's Info frame as a silent
+    // frame, with no trimming), and the second's audio comes out as when it
+    // is decoded alone
+    {
+        const std::vector<uint8_t> second = read_file("sine_stereo_44100_free.mp3");  // 489/490
+        CHECK(!second.empty());
+        std::vector<uint8_t> both = free_copy;
+        both.insert(both.end(), second.begin(), second.end());
+        // The second stream without its Info frame, alone: untrimmed audio
+        const size_t info_len = 489 + ((second[2] >> 1) & 0x01);
+        CHECK(second[info_len] == 0xFF);
+        const std::vector<uint8_t> audio(second.begin() + static_cast<std::ptrdiff_t>(info_len),
+                                         second.end());
+        Mp3Decoder alone_dec;
+        const DecodeOutput alone = decode_stream(alone_dec, audio.data(), audio.size());
+        CHECK(!alone.errored);
+        const size_t audio_frames = alone.pcm.size() / (1152 * 2);
+        CHECK(audio_frames > 70);
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(1), static_cast<size_t>(97)}) {
+            Mp3Decoder dec;
+            const DecodeOutput out = decode_stream(dec, both.data(), both.size(), chunk);
+            CHECK(!out.errored);
+            CHECK_EQ(out.decode_errors, 0);
+            CHECK_EQ(out.info_ready_events, 1);
+            CHECK_EQ(out.pcm.size(), noxing_ref.pcm.size() + (audio_frames + 1) * 1152 * 2);
+            // After a couple of frames the filterbank and bit reservoir hold
+            // only the second stream: the rest matches its lone decode
+            const size_t tail = (audio_frames - 2) * 1152 * 2;
+            CHECK(std::equal(out.pcm.end() - static_cast<std::ptrdiff_t>(tail), out.pcm.end(),
+                             alone.pcm.end() - static_cast<std::ptrdiff_t>(tail)));
+        }
+        const DecodeOutput whole = [&both] {
+            Mp3Decoder dec;
+            return decode_stream(dec, both.data(), both.size());
+        }();
+        // Polled between 97-byte pieces: the same output. (In 1-byte pieces a
+        // poll finds the first stream's length ending inside the second's
+        // first frame with nothing after it yet: frames that got longer cannot
+        // be told from the end of the input, and that frame is lost.)
+        CHECK(decode_with_empty_polls(both, 97).pcm == whole.pcm);
+
+        // The other way round the frames get shorter: a call with no input
+        // finds the next header inside the frame the old length spans, so even
+        // polled between 1-byte pieces nothing is decoded with a stale length
+        std::vector<uint8_t> shorter = second;
+        shorter.insert(shorter.end(), free_copy.begin(), free_copy.end());
+        Mp3Decoder shorter_dec;
+        const DecodeOutput shorter_whole =
+            decode_stream(shorter_dec, shorter.data(), shorter.size());
+        CHECK(!shorter_whole.errored);
+        CHECK_EQ(shorter_whole.decode_errors, 0);
+        for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(97)}) {
+            const DecodeOutput polled = decode_with_empty_polls(shorter, chunk);
+            CHECK(!polled.errored);
+            CHECK(polled.pcm == shorter_whole.pcm);
+        }
+    }
+
+    // A standard stream with a free-format header pattern (here mono, with a
+    // CRC) at the same offset in every frame, its padding bit following the
+    // frame's: the patterns are spaced like a free-format stream's frames.
+    // Joined just before one, the probe must find the real header inside the
+    // pattern's would-be frame, confirmed by the header after it, and take
+    // the standard stream. (Some ISO vectors carry such patterns in their
+    // ancillary data.)
+    {
+        const std::vector<uint8_t> file = read_file("sine_stereo_44100_noxing.mp3");
+        CHECK(!file.empty());
+        std::vector<uint8_t> patterned = file;
+        const std::vector<size_t> std_starts = frame_starts(file);
+        CHECK(std_starts.size() > 20);
+        for (size_t i = 0; i + 1 < std_starts.size(); i++) {
+            uint8_t* p = patterned.data() + std_starts[i] + 100;
+            p[0] = 0xFF;
+            p[1] = 0xFA;
+            p[2] = file[std_starts[i] + 2] & 0x02;  // Free format, 44.1 kHz, the frame's padding
+            p[3] = 0xC0;                            // Mono
+        }
+        for (size_t join : {std_starts[5] + 50, std_starts[9] + 7}) {
+            for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+                const std::vector<uint8_t> tail(
+                    patterned.begin() + static_cast<std::ptrdiff_t>(join), patterned.end());
+                Mp3Decoder dec;
+                const DecodeOutput out = decode_stream(dec, tail.data(), tail.size(), chunk);
+                CHECK(!out.errored);
+                CHECK_EQ(out.info_ready_events, 1);
+                CHECK_EQ(out.channels, 2);
+                CHECK(!out.pcm.empty());
+            }
+        }
+    }
+
+    // Bytes after a free-format stream's last frame (zero padding, junk) start
+    // no frame, so the stream's length looks stale there and is measured
+    // again. A short run of them does not fill the search, and a call with no
+    // input decides nothing, so the last frame is lost. A run that fills the
+    // search shows no other length fits, and the last frame decodes with the
+    // stream's length.
+    {
+        const std::vector<uint8_t> file = read_file("sine_stereo_44100_free.mp3");
+        CHECK(!file.empty());
+        const DecodeOutput ref = reference_decode("sine_stereo_44100_free.mp3");
+        CHECK(!ref.errored);
+        CHECK_EQ(ref.pcm.size(), 88200U * 2);
+        const std::vector<size_t> free_starts = [&file] {
+            std::vector<size_t> v;
+            for (size_t pos = 0; pos + 4 <= file.size();) {
+                v.push_back(pos);
+                pos += 489 + ((file[pos + 2] >> 1) & 0x01);
+            }
+            return v;
+        }();
+        CHECK(free_starts.size() > 70);
+        // Samples before the last frame (the Info frame gives none, and the
+        // start trim and end trim are applied to the rest)
+        Mp3Decoder cut_dec;
+        const std::vector<uint8_t> all_but_last(
+            file.begin(), file.begin() + static_cast<std::ptrdiff_t>(free_starts.back()));
+        const DecodeOutput cut = decode_stream(cut_dec, all_but_last.data(), all_but_last.size());
+        CHECK(!cut.errored);
+        CHECK(cut.pcm.size() < ref.pcm.size());
+        // 120 bytes: the 97-byte chunks leave no last piece shorter than a
+        // header, which any stream reports as a cut frame at the end
+        for (size_t trailing : {static_cast<size_t>(120), static_cast<size_t>(2048)}) {
+            for (uint8_t fill : {static_cast<uint8_t>(0x00), static_cast<uint8_t>(0x5A)}) {
+                std::vector<uint8_t> padded = file;
+                padded.insert(padded.end(), trailing, fill);
+                for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+                    Mp3Decoder dec;
+                    const DecodeOutput out =
+                        decode_stream(dec, padded.data(), padded.size(), chunk);
+                    const DecodeOutput& want =
+                        (trailing < micro_mp3::MP3_INPUT_BUFFER_SIZE) ? cut : ref;
+                    if (out.errored || !outputs_equal(out, want)) {
+                        std::printf("    trailing %zu x 0x%02X chunk=%zu: errored=%d, %zu vs %zu "
+                                    "samples\n",
+                                    trailing, fill, chunk, out.errored ? 1 : 0, out.pcm.size(),
+                                    want.pcm.size());
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    // Noise dense with free-format header patterns at random spacings (20 to
+    // 79 bytes): equal spacings line up by chance now and then, but never for
+    // a whole run of frames, so nothing is taken for a stream, whatever the
+    // noise. (A caller polling between 1-byte pieces gets junk from such
+    // noise, as from random bytes: a call with no input takes two frames
+    // ending at the buffered end, as it takes a lone standard frame.)
+    for (uint32_t seed : {0x9E3779B9u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u}) {
+        std::vector<uint8_t> noise(256 * 1024);
+        uint32_t rng = seed;
+        for (uint8_t& b : noise) {
+            rng = (rng * 1664525u) + 1013904223u;
+            b = static_cast<uint8_t>(rng >> 24);
+        }
+        size_t pos = 16;
+        while (pos + 4 <= noise.size()) {
+            // MPEG1 Layer III, free format, 44.1 kHz, stereo
+            noise[pos] = 0xFF;
+            noise[pos + 1] = 0xFB;
+            noise[pos + 2] = 0x00;
+            noise[pos + 3] = 0x44;
+            rng = (rng * 1664525u) + 1013904223u;
+            pos += 20 + ((rng >> 8) % 60);
+        }
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(509)}) {
+            const FormatEvents ev = decode_format_events(noise.data(), noise.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.ready_events, 0);
+            CHECK_EQ(ev.samples, 0);
+        }
+    }
+    return true;
+}
+
 // Starting to decode at any point of a stream, as when joining a radio stream,
 // must report the stream's real format and never change it, before or after
 // the first audio
@@ -1929,6 +2333,90 @@ static bool test_layer2_synthetic() {
     return true;
 }
 
+// Length of the Layer II frame at `data` (MPEG1 or MPEG2), or 0 if it is not one
+static size_t layer2_frame_length_at(const uint8_t* data, size_t len) {
+    if (len < 4 || data[0] != 0xFF || (data[1] & 0xF6) != 0xF4) {
+        return 0;  // Not MPEG1/MPEG2 Layer II (version 11/10, layer 10)
+    }
+    const bool mpeg1 = (data[1] & 0x08) != 0;
+    static const uint16_t kBitMpeg1[15] = {0,   32,  48,  56,  64,  80,  96, 112,
+                                           128, 160, 192, 224, 256, 320, 384};
+    static const uint16_t kBitMpeg2[15] = {0,  8,  16, 24,  32,  40,  48, 56,
+                                           64, 80, 96, 112, 128, 144, 160};
+    static const uint16_t kRateMpeg1[3] = {44100, 48000, 32000};
+    static const uint16_t kRateMpeg2[3] = {22050, 24000, 16000};
+    const uint8_t bitrate_index = data[2] >> 4;
+    const uint8_t rate_index = (data[2] >> 2) & 0x03;
+    if (bitrate_index == 0 || bitrate_index == 0x0F || rate_index == 0x03) {
+        return 0;
+    }
+    const uint32_t bitrate = mpeg1 ? kBitMpeg1[bitrate_index] : kBitMpeg2[bitrate_index];
+    const uint32_t rate = mpeg1 ? kRateMpeg1[rate_index] : kRateMpeg2[rate_index];
+    return (144 * bitrate * 1000) / rate + ((data[2] >> 1) & 0x01);
+}
+
+// Free-format Layer I and II (bitrate index 0): a free-format copy of a stream
+// (every header's bitrate index set to 0, frames unchanged) decodes exactly as
+// the original. The bitrate is measured from the frame length, and the Layer
+// II allocation table follows it, so the low-rate table B.2c of the 64 kbps
+// fixture is picked as from its header. The synthetic streams carry joint
+// stereo and, for Layer I, MPEG2 LSF.
+static bool test_layer12_free_format() {
+    struct Case {
+        std::string name;
+        std::vector<uint8_t> data;
+        size_t frame_bytes{0};  // 0: walk Layer II headers
+        uint32_t bitrate{0};
+    };
+    std::vector<Case> cases;
+    cases.push_back({"sine_stereo_44100_l2.mp2", read_file("sine_stereo_44100_l2.mp2"), 0, 192});
+    cases.push_back(
+        {"sine_stereo_44100_l2_64k.mp2", read_file("sine_stereo_44100_l2_64k.mp2"), 0, 64});
+    cases.push_back({"sine_mono_24000_l2.mp2", read_file("sine_mono_24000_l2.mp2"), 0, 48});
+    cases.push_back(
+        {"synthetic Layer II joint stereo", make_layer2_stream(2, 30), L2_MPEG1.frame_bytes, 192});
+    // 136 bytes at 44.1 kHz is 124.95 kbps: the 128 kbps header's frame is
+    // whole slots, and a free-format frame's bitrate is the one its length gives
+    cases.push_back(
+        {"synthetic Layer I joint stereo", make_layer1_stream(2, 60), L1_MPEG1.frame_bytes, 125});
+    cases.push_back({"synthetic Layer I LSF mono", make_layer1_stream(1, 60, false, true),
+                     L1_LSF.frame_bytes, 64});
+    for (const Case& c : cases) {
+        CHECK(!c.data.empty());
+        std::vector<uint8_t> free_copy = c.data;
+        size_t pos = 0;
+        size_t frames = 0;
+        while (pos + 4 <= free_copy.size()) {
+            const size_t len = (c.frame_bytes > 0) ? c.frame_bytes
+                                                   : layer2_frame_length_at(free_copy.data() + pos,
+                                                                            free_copy.size() - pos);
+            CHECK(len > 0);
+            free_copy[pos + 2] &= 0x0F;
+            pos += len;
+            frames++;
+        }
+        CHECK(frames > 10);
+
+        Mp3Decoder ref_dec;
+        const DecodeOutput ref = decode_stream(ref_dec, c.data.data(), c.data.size());
+        CHECK(!ref.errored);
+        CHECK(!ref.pcm.empty());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(61)}) {
+            Mp3Decoder dec;
+            const DecodeOutput out = decode_stream(dec, free_copy.data(), free_copy.size(), chunk);
+            if (out.errored || out.decode_errors != 0 || !outputs_equal(out, ref) ||
+                out.bitrate != c.bitrate) {
+                std::printf(
+                    "    %s chunk=%zu: errored=%d derr=%zu bitrate=%u, %zu vs %zu samples\n",
+                    c.name.c_str(), chunk, out.errored ? 1 : 0, out.decode_errors, out.bitrate,
+                    out.pcm.size(), ref.pcm.size());
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // Illegal grouped codewords (above n^3 - 1) have their out-of-range third code
 // clamped to the quantizer's top level, so even a stream built to drive the
 // filterbank as hard as the bitstream allows stays within int32. Unclamped,
@@ -2021,54 +2509,6 @@ static bool test_layer12_confirmation() {
         CHECK(out.pcm.empty());
     }
     return true;
-}
-
-// Like decode_stream, but after every chunk the caller also makes a call with
-// no input, as a caller polling a buffer that has nothing new yet would. An
-// empty call must not be taken for the end of the stream while a frame is
-// still arriving. With `polls` false only the final drain is an empty call.
-// MP3_STREAM_INFO_CHANGED is passed over (the tests using it keep the channel
-// count).
-static DecodeOutput decode_with_empty_polls(const std::vector<uint8_t>& data, size_t chunk,
-                                            bool polls = true) {
-    DecodeOutput out;
-    Mp3Decoder dec;
-    std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
-    size_t off = 0;
-    for (size_t calls = 0; calls < 64 * (data.size() + 1024); calls++) {
-        const bool poll = polls ? (calls % 2) == 1 : off >= data.size();
-        const size_t avail = poll ? 0 : std::min(chunk, data.size() - off);
-        size_t consumed = 0;
-        size_t samples = 0;
-        Mp3Result r = dec.decode(avail > 0 ? data.data() + off : nullptr, avail,
-                                 reinterpret_cast<uint8_t*>(buf.data()),
-                                 buf.size() * sizeof(int16_t), consumed, samples);
-        off += consumed;
-        if (r == micro_mp3::MP3_STREAM_INFO_READY) {
-            out.info_ready_events++;
-            out.channels = dec.get_channels();
-            out.sample_rate = dec.get_sample_rate();
-            continue;
-        }
-        if (r == micro_mp3::MP3_DECODE_ERROR) {
-            out.decode_errors++;
-            continue;
-        }
-        if (r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
-            out.info_changed_events++;
-            continue;
-        }
-        if (r < 0) {
-            out.errored = true;
-            return out;
-        }
-        out.pcm.insert(out.pcm.end(), buf.data(), buf.data() + samples * out.channels);
-        if (off >= data.size() && consumed == 0 && samples == 0 && poll) {
-            return out;  // input used up and an empty call made no progress
-        }
-    }
-    out.errored = true;
-    return out;
 }
 
 // Regressions for the end of the input, empty calls, and decode errors on the
@@ -2962,6 +3402,7 @@ static const TestCase TESTS[] = {
     {"sideinfo_overread_guard", test_sideinfo_overread_guard},
     {"leading_garbage_resync", test_leading_garbage_resync},
     {"format_confirmation", test_format_confirmation},
+    {"free_format", test_free_format},
     {"random_cut_points", test_random_cut_points},
     {"id3v2_skip", test_id3v2_skip},
     {"trailing_tags", test_trailing_tags},
@@ -2977,6 +3418,7 @@ static const TestCase TESTS[] = {
     {"layer2_extreme_codes", test_layer2_extreme_codes},
     {"layer12_confirmation", test_layer12_confirmation},
     {"layer12_input_edges", test_layer12_input_edges},
+    {"layer12_free_format", test_layer12_free_format},
 #else
     {"layer12_disabled", test_layer12_disabled},
 #endif

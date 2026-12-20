@@ -190,6 +190,29 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     }
 
     /*
+     * microMP3 ADDITION: a free-format header (bitrate index 0) gives no frame
+     * length. The caller measures it and passes it in freeFormatFrameLength;
+     * the frame is rejected if it did not. From here on the frame decodes like
+     * any other: the length takes the place of the one the bitrate table would
+     * give (pvmp3_get_main_data_size(), pvmp3_layer12_frame_length()).
+     */
+    if (info->bitrate_index == 0)
+    {
+        /*
+         * The length is bounded as a table bitrate's always is: no frame
+         * longer than BUFSIZE, and a Layer III frame's main data plus the
+         * 511-byte bit reservoir within the BUFSIZE main-data ring.
+         */
+        int32 max_length = (info->layer_description == 3) ? (BUFSIZE - 512) : BUFSIZE;
+        if (pExt->freeFormatFrameLength <= 0 || pExt->freeFormatFrameLength > max_length)
+        {
+            pExt->outputFrameSize = 0;
+            return UNSUPPORTED_FREE_BITRATE;
+        }
+        info->free_frame_length = pExt->freeFormatFrameLength;
+    }
+
+    /*
      * microMP3 FIX: reject a frame whose buffer cannot hold the header, the
      * optional CRC, and the full side information before pvmp3_get_side_info
      * reads them. The completeness check further down (predicted_frame_size vs
@@ -630,20 +653,21 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
         }  /*   for (gr=0;gr<Max_gr;gr++)  */
 
-        /* skip ancillary data */
-        if (info->bitrate_index > 0)
-        { /* if not free-format */
+        /*
+         * skip ancillary data
+         *
+         * microMP3 CHANGE: upstream skipped it only for a frame that is not
+         * free format, whose length it did not know. A free-format frame's
+         * length now comes from the caller, so predicted_frame_size holds it
+         * and its ancillary data is skipped too.
+         */
+        int32 ancillary_data_lenght = pVars->predicted_frame_size << 3;
 
-            int32 ancillary_data_lenght = pVars->predicted_frame_size << 3;
+        ancillary_data_lenght  -= pVars->inputStream.usedBits;
 
-            ancillary_data_lenght  -= pVars->inputStream.usedBits;
-
-            /* skip ancillary data */
-            if (ancillary_data_lenght > 0)
-            {
-                pVars->inputStream.usedBits += ancillary_data_lenght;
-            }
-
+        if (ancillary_data_lenght > 0)
+        {
+            pVars->inputStream.usedBits += ancillary_data_lenght;
         }
 
         /*
@@ -662,14 +686,25 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     pExt->totalNumberOfBitsUsed += pVars->inputStream.usedBits;
     pExt->version = info->version_x;
     pExt->samplingRate = mp3_s_freq[info->version_x][info->sampling_frequency];
+    /*
+     * microMP3 CHANGE: a free-format frame's bitrate comes from its length
+     * (the bitrate table has no entry for bitrate index 0).
+     */
+    if (info->bitrate_index == 0)
+    {
+        pExt->bitRate = pvmp3_free_format_bitrate(info);
+    }
+    else
+    {
 #ifdef MICRO_MP3_LAYER12
-    pExt->bitRate = (info->layer_description == 3) ?
-                    mp3_bitrate[pExt->version][info->bitrate_index] :
-                    pvmp3_layer12_bitrate(info->layer_description, info->version_x,
-                                          info->bitrate_index);
+        pExt->bitRate = (info->layer_description == 3) ?
+                        mp3_bitrate[pExt->version][info->bitrate_index] :
+                        pvmp3_layer12_bitrate(info->layer_description, info->version_x,
+                                              info->bitrate_index);
 #else
-    pExt->bitRate = mp3_bitrate[pExt->version][info->bitrate_index];
+        pExt->bitRate = mp3_bitrate[pExt->version][info->bitrate_index];
 #endif
+    }
 
 
     /*

@@ -8,7 +8,8 @@
 #                Layer II streams and (if the conformance vectors are fetched)
 #                Layer I streams.
 #
-# Requires: ffmpeg with libmp3lame on PATH.
+# Requires: ffmpeg with libmp3lame on PATH. The lame CLI, if present, adds
+# free-format seeds.
 
 set -euo pipefail
 
@@ -124,6 +125,22 @@ for v in ../conformance/vectors/l1-fl*.bit ../conformance/vectors/ILL2_layer1.bi
     [[ -f "$v" ]] || continue
     cp "$v" "seeds_mp3/layer1_$(basename "${v%.bit}").mp3"
 done
+
+# -- Free format (bitrate index 0): ffmpeg cannot write it; the lame CLI can.
+#    Optional, as the Layer I seeds are -------------------------------------------
+if command -v lame >/dev/null 2>&1; then
+    gen_free() {
+        local out=$1 rate=$2 chans=$3 br=$4
+        local wav="seeds_mp3/.free_src.wav"
+        ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$(filter_for tone "$rate" 1)" \
+            -ac "$chans" -ar "$rate" -t 1 "$wav"
+        lame --quiet --freeformat -b "$br" "$wav" "seeds_mp3/$out"
+        rm -f "$wav"
+    }
+    gen_free free_44100_stereo_150k.mp3 44100 2 150
+    gen_free free_22050_mono_40k.mp3    22050 1 40
+    gen_free free_8000_mono_16k.mp3     8000  1 16
+fi
 
 # ---------------------------------------------------------------------------
 # Fuzzer config tails.

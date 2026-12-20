@@ -183,6 +183,12 @@ extern "C"
         int32 copyright;
         int32 original;
         int32 emphasis;
+        /*
+         * microMP3 ADDITION: the frame's length in bytes, padding included,
+         * when bitrate_index is 0 (free format), from
+         * tPVMP3DecoderExternal.freeFormatFrameLength; 0 otherwise.
+         */
+        int32 free_frame_length;
     } mp3Header;
 
 

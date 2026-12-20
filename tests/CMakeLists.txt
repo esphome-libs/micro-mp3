@@ -62,6 +62,9 @@ foreach(fixture
     sine_mono_8000.mp3
     sine_stereo_44100_vbr.mp3
     sine_stereo_44100_noxing.mp3
+    sine_stereo_44100_free.mp3
+    sine_mono_22050_free.mp3
+    sine_mono_44100_free16.mp3
     sine_mono_44100_crc.mp3
     sine_stereo_44100_l2.mp2
     sine_mono_24000_l2.mp2
@@ -85,6 +88,7 @@ set(DECODER_TESTS
     sideinfo_overread_guard
     leading_garbage_resync
     format_confirmation
+    free_format
     random_cut_points
     id3v2_skip
     trailing_tags
@@ -102,6 +106,7 @@ if(MICRO_MP3_LAYER12)
         layer2_extreme_codes
         layer12_confirmation
         layer12_input_edges
+        layer12_free_format
     )
 else()
     list(APPEND DECODER_TESTS layer12_disabled)
