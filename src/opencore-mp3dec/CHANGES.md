@@ -520,6 +520,16 @@ waits on a load or a multiply. On an ESP32-S3 at 240 MHz the window drops from
 `tests/xtensa_window` under QEMU (ESP32, ESP32-S3, and ESP32 with the PSRAM
 workaround), which checks it against the C version.
 
+### `symbol_prefix.h`: `mmp3_` symbol prefix
+
+Renames every external function and table of the fork to `mmp3_*`, so the
+decoder links into one binary with other OpenCore copies such as Espressif's
+`esp_audio_codec`. `pvmp3_audio_type_defs.h` and
+`pvmp3_polyphase_filter_window_xtensa.h` include it, so no build flag is needed.
+The sources keep their upstream names (as does this document); map files and
+backtraces show the prefixed ones. The `symbol_prefix` test fails on a symbol
+missing from the header.
+
 ## Removed Files
 
 ### `pvmp3_decoder.cpp`, `pvmp3_decoder.h`

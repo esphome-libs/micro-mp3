@@ -12,10 +12,10 @@ idf_component_register(
 # window to check which path its PSRAM guard takes (xtensa_window_test.cpp)
 if(CONFIG_SPIRAM_CACHE_WORKAROUND)
     target_link_libraries(${COMPONENT_LIB} INTERFACE
-        "-Wl,--wrap=pvmp3_polyphase_filter_window_xtensa")
+        "-Wl,--wrap=mmp3_pvmp3_polyphase_filter_window_xtensa")
 endif()
 
 # -fwrapv: random full-range input overflows the int32 sums, which the
 # assembly wraps; define that for the reference too
 set_source_files_properties("${opencore}/pvmp3_polyphase_filter_window.cpp" PROPERTIES
-    COMPILE_OPTIONS "-O2;-fwrapv;-DMICRO_MP3_NO_ASM;-Dpvmp3_polyphase_filter_window=ref_polyphase_filter_window")
+    COMPILE_OPTIONS "-O2;-fwrapv;-DMICRO_MP3_NO_ASM;-Dmmp3_pvmp3_polyphase_filter_window=ref_polyphase_filter_window")

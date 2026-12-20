@@ -66,6 +66,9 @@
  * consumers (this file and mp3_mem_funcs.h); see CHANGES.md. */
 #include <stdint.h>
 
+// Every decoder source and header comes through here, ahead of its declarations
+#include "symbol_prefix.h"
+
 typedef int8_t int8;
 typedef uint8_t uint8;
 typedef int16_t int16;
