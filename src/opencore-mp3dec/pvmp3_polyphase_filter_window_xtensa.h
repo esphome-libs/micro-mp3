@@ -24,6 +24,8 @@
 #ifndef PVMP3_POLYPHASE_FILTER_WINDOW_XTENSA_H
 #define PVMP3_POLYPHASE_FILTER_WINDOW_XTENSA_H
 
+#include "symbol_prefix.h"
+
 #if defined(__XTENSA__) && defined(__XTENSA_WINDOWED_ABI__) && !defined(MICRO_MP3_NO_ASM)
 #if defined(__has_include)
 #if __has_include("sdkconfig.h")
