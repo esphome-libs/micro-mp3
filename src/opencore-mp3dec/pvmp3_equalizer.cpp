@@ -352,14 +352,14 @@ void pvmp3_equalizer(int32 *circ_buffer,
          */
         for (int32 slot = 0; slot < FILTERBANK_BANDS; slot += 6)
         {
-            const int32 *in = &work_buff[slot];
             int32 *out = &circ_buffer[544 - ((slot + 5)<<5)];
 
             for (int32 band = 0; band < SUBBANDS_NUMBER; band += 2)
             {
+                const int32 *in = &work_buff[slot + band*FILTERBANK_BANDS];
+
                 EQUALIZER_COPY_6(in, out);
                 EQUALIZER_COPY_6(in + FILTERBANK_BANDS, out + 1);
-                in  += 2 * FILTERBANK_BANDS;
                 out += 2;
             }
         }
