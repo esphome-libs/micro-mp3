@@ -245,12 +245,12 @@ Decoding 48 kHz stereo MP3, single stream (128 kbps clip):
 
 | Chip | Clock | Wall-clock (30s audio) | Per-task RTF | Throughput |
 | ---- | ----- | ---------------------- | ------------ | ---------- |
-| ESP32 (PSRAM) | 240 MHz | 5.8s | 0.193 | 5.2x real-time |
-| ESP32 (no PSRAM) | 240 MHz | 2.5s | 0.084 | 11.9x real-time |
-| ESP32-S3 | 240 MHz | 2.1s | 0.069 | 14.4x real-time |
-| ESP32-P4 | 360 MHz | 1.5s | 0.050 | 20.0x real-time |
+| ESP32 (PSRAM) | 240 MHz | 4.9s | 0.162 | 6.2x real-time |
+| ESP32 (no PSRAM) | 240 MHz | 2.0s | 0.068 | 14.7x real-time |
+| ESP32-S3 | 240 MHz | 1.7s | 0.056 | 17.9x real-time |
+| ESP32-P4 | 360 MHz | 1.3s | 0.042 | 23.7x real-time |
 
-With PSRAM, the ESP32 runs flash and PSRAM at 80 MHz (flash in DIO mode); without it, flash runs at 40 MHz in DIO mode (see [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md)). Decoder state stays in PSRAM by default on every target that has it (the measured footprint lands entirely in PSRAM). On the original ESP32, where PSRAM is much slower than internal SRAM, that makes decoding over 2x slower than with everything in internal RAM, but a single MP3 stream still decodes over 5x faster than real-time. The ESP32-P4 decodes about 1.4x faster per stream than the ESP32-S3. On the ESP32 and ESP32-S3 the polyphase synthesis window, the decoder's largest single cost, is hand-scheduled Xtensa assembly, bit-identical to the C version. On ESP32s before revision 3 with PSRAM it runs only while its output and stack are in internal RAM (ESP-IDF's PSRAM cache workaround); the ESP32 PSRAM row was measured on such a chip with the output in PSRAM, so it uses the C window. Decode cost scales with bitrate: the 320 kbps clip runs roughly 40% (ESP32 with PSRAM) to 60% (ESP32-P4) slower per frame than the 64 kbps clip.
+With PSRAM, the ESP32 runs flash and PSRAM at 80 MHz (flash in DIO mode); without it, flash runs at 40 MHz in DIO mode (see [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md)). Decoder state stays in PSRAM by default on every target that has it (the measured footprint lands entirely in PSRAM). On the original ESP32, where PSRAM is much slower than internal SRAM, that makes decoding over 2x slower than with everything in internal RAM, but a single MP3 stream still decodes about 6x faster than real-time. The ESP32-P4 decodes about 1.3x faster per stream than the ESP32-S3. On the ESP32 and ESP32-S3 the polyphase synthesis window, the decoder's largest single cost, is hand-scheduled Xtensa assembly, bit-identical to the C version. On ESP32s before revision 3 with PSRAM it runs only while its output and stack are in internal RAM (ESP-IDF's PSRAM cache workaround); the ESP32 PSRAM row was measured on such a chip with the output in PSRAM, so it uses the C window. Decode cost scales with bitrate: the 320 kbps clip runs roughly 30% (ESP32 with PSRAM) to 50% (ESP32 without PSRAM) slower per frame than the 64 kbps clip.
 
 On the original ESP32, decode time also depends on where the linker places the decoder in flash relative to the rest of the firmware, by several percent for stereo and more for low-rate mono. A change elsewhere in an application can shift it either way with no change to the decoder; see [Code placement on the original ESP32](examples/decode_benchmark/README.md#code-placement-on-the-original-esp32).
 
@@ -258,22 +258,22 @@ The dual-core ESP32-S3 also scales across concurrent streams, each decoder insta
 
 | Concurrent tasks | Wall-clock (30s audio) | Per-task RTF | Throughput |
 | ---------------- | ---------------------- | ------------ | ---------- |
-| 1 | 2.1s | 0.069 | 14.4x real-time |
-| 2 (one per core) | 2.3s | 0.077 | 12.9x real-time each |
-| 3 | 4.7s | 0.157 | 6.4x real-time |
-| 4 | 5.9s | 0.195 | 5.1x real-time |
+| 1 | 1.7s | 0.056 | 17.9x real-time |
+| 2 (one per core) | 1.9s | 0.062 | 16.2x real-time each |
+| 3 | 3.8s | 0.128 | 7.8x real-time |
+| 4 | 4.9s | 0.162 | 6.2x real-time |
 
-Each stream decodes on a single thread. Running a second stream on the other core barely raises wall-clock time (2.3s against 2.1s) while nearly doubling combined throughput, but the two cores share one PSRAM bus, so adding a third and fourth task slows every task under contention. See [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md) for per-frame timing statistics across all three bitrates, the test clip details, and instructions for running your own benchmark.
+Each stream decodes on a single thread. Running a second stream on the other core barely raises wall-clock time (1.9s against 1.7s) while nearly doubling combined throughput, but the two cores share one PSRAM bus, so adding a third and fourth task slows every task under contention. See [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md) for per-frame timing statistics across all three bitrates, the test clip details, and instructions for running your own benchmark.
 
 ## Memory Usage
 
 | Allocation | Size | Notes |
 | ---------- | ---- | ----- |
-| Decoder state | ~21.3KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default |
+| Decoder state | ~20.9KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default |
 | Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II) |
 | PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) recommended, down to 4 bytes for stereo (see [Small Output Buffers](#small-output-buffers)) |
 
-Total internal allocation: ~22.8KB (decoder state + input buffer), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
+Total internal allocation: ~22.4KB (decoder state + input buffer), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
 
 ## Testing
 
