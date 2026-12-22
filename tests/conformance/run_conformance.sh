@@ -145,10 +145,18 @@ cmake --build build -j"$JOBS" >/dev/null
 #   - a peak bound: max |diff| <= 2^-14 of full scale = 2 LSB at 16-bit. Enforced
 #     via --max-diff so a vector must satisfy BOTH bounds to pass.
 # OpenCore is fixed-point yet meets both: standard Layer III vectors land at
-# ~101-102 dB with max_diff 1-2, Layer I and II vectors at ~101.5-105.2 dB with
-# max_diff 1-2.
+# ~105-108 dB and Layer I and II vectors at ~105-111 dB, all with max_diff 1
+# except l3-test45 at 2.
 MIN_PSNR="${MIN_PSNR:-96}"
 MAX_DIFF="${MAX_DIFF:-2}"
+
+# Bias gate: the mean signed error (decoded - reference) over every gated
+# vector's samples together must stay within +/-MAX_BIAS LSB. A one-directional
+# error, such as truncating products without compensating, is cheap to bring
+# back by accident and costs several dB on these 16-bit references, yet can stay
+# well above the PSNR floor. The decoder measures about -0.007 LSB; the
+# polyphase window without its truncation compensation measured -0.066.
+MAX_BIAS="${MAX_BIAS:-0.02}"
 
 # Vectors excluded from the accuracy gate, with the reason:
 #   *sideinfo*          -- intentionally malformed (robustness, not accuracy)
@@ -173,7 +181,7 @@ MAX_DIFF="${MAX_DIFF:-2}"
 # l3-he_mode (mid-stream mono<->stereo) is NOT excluded: the harness honors the
 # decoder's MP3_STREAM_INFO_CHANGED signal and keeps decoding, emitting each
 # section in its native channel layout, so it matches the ISO reference exactly
-# (101.8 dB at off=0).
+# (107.3 dB at off=0).
 #
 # l3-he_free (free-format Layer III) is NOT excluded: free-format frames are
 # measured from the next header and decode like any other. Its reference stops
@@ -188,13 +196,15 @@ MAX_DIFF="${MAX_DIFF:-2}"
 # l3-sin1k0db (plain) is NOT excluded: micro_mp3 decodes it bit-exactly, but its
 # ISO reference is pre-trimmed by 2 frames and the plain vector carries no
 # gapless metadata, so the decoder emits 2 untrimmed lead-in frames and the
-# harness aligns via its +/-2-frame search (101.7 dB at off=+2 frames). The
+# harness aligns via its +/-2-frame search (106.0 dB at off=+2 frames). The
 # LAME-tagged twin of the same audio aligns at offset 0 once gapless trimming
 # removes those frames.
 EXCLUDE_RE='sideinfo|nonstandard-free_format|vbrtag-oob-read'
 
 fail=0
 gated=0
+bias_sum=0
+bias_n=0
 echo
 printf '%-44s %s\n' "VECTOR" "RESULT"
 for b in "$VECTORS_DIR"/l1-*.bit "$VECTORS_DIR"/l2-*.bit "$VECTORS_DIR"/l3-*.bit "$VECTORS_DIR"/M2L3_*.bit \
@@ -209,6 +219,14 @@ for b in "$VECTORS_DIR"/l1-*.bit "$VECTORS_DIR"/l2-*.bit "$VECTORS_DIR"/l3-*.bit
         continue  # known-divergent / out-of-scope; not gated
     fi
     gated=$((gated + 1))
+    # Accumulate the signed error for the bias gate. A NODATA line may add a
+    # partial overlap; it fails the gate anyway.
+    ds="$(echo "$line" | sed -n 's/.* diffsum=\(-\{0,1\}[0-9]*\) n=\([0-9]*\) .*/\1/p')"
+    dn="$(echo "$line" | sed -n 's/.* diffsum=\(-\{0,1\}[0-9]*\) n=\([0-9]*\) .*/\2/p')"
+    if [ -n "$ds" ] && [ -n "$dn" ]; then
+        bias_sum=$((bias_sum + ds))
+        bias_n=$((bias_n + dn))
+    fi
     # NODATA (the decode covers less than half the reference) fails a gated
     # vector too: a decoder that stops producing audio must not pass
     case "$line" in
@@ -224,8 +242,20 @@ if [ "$gated" -eq 0 ]; then
     echo "RESULT: no gated vectors were tested (vectors/ missing or has no .bit files)"
     exit 1
 fi
+if [ "$bias_n" -eq 0 ]; then
+    echo "RESULT: no samples were compared for the bias gate"
+    exit 1
+fi
+bias="$(awk -v s="$bias_sum" -v n="$bias_n" 'BEGIN { printf "%+.4f", s / n }')"
+bias_ok="$(awk -v s="$bias_sum" -v n="$bias_n" -v m="$MAX_BIAS" \
+    'BEGIN { b = s / n; if (b < 0) b = -b; print (b <= m) ? 1 : 0 }')"
+echo "Mean error over all gated vectors: ${bias} LSB (${bias_n} samples, limit +/-${MAX_BIAS})"
 if [ "$fail" -ne 0 ]; then
     echo "RESULT: conformance gate FAILED (>=1 gated vector below ${MIN_PSNR} dB, over ${MAX_DIFF} LSB peak, or without enough decoded audio)"
     exit 1
 fi
-echo "RESULT: all ${gated} gated Layer I/II/III vectors >= ${MIN_PSNR} dB PSNR and <= ${MAX_DIFF} LSB peak"
+if [ "$bias_ok" -ne 1 ]; then
+    echo "RESULT: conformance gate FAILED (mean error ${bias} LSB is outside +/-${MAX_BIAS} LSB)"
+    exit 1
+fi
+echo "RESULT: all ${gated} gated Layer I/II/III vectors >= ${MIN_PSNR} dB PSNR and <= ${MAX_DIFF} LSB peak; mean error ${bias} LSB within +/-${MAX_BIAS}"

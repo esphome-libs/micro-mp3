@@ -102,16 +102,14 @@ volatile int asm_calls = 0;
 }  // namespace
 
 #if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
-// -Wl,--wrap=pvmp3_polyphase_filter_window_xtensa routes the decoder's calls to
+// -Wl,--wrap=mmp3_pvmp3_polyphase_filter_window_xtensa routes the decoder's calls to
 // the assembly here; __real_ is the assembly itself
-extern "C" void __real_pvmp3_polyphase_filter_window_xtensa(int32_t* synth_buffer,
-                                                            int16_t* outPcm,
-                                                            int32_t numChannels);
-extern "C" void __wrap_pvmp3_polyphase_filter_window_xtensa(int32_t* synth_buffer,
-                                                            int16_t* outPcm,
-                                                            int32_t numChannels) {
+extern "C" void __real_mmp3_pvmp3_polyphase_filter_window_xtensa(
+    int32_t* synth_buffer, int16_t* outPcm, int32_t numChannels);
+extern "C" void __wrap_mmp3_pvmp3_polyphase_filter_window_xtensa(
+    int32_t* synth_buffer, int16_t* outPcm, int32_t numChannels) {
     asm_calls = asm_calls + 1;
-    __real_pvmp3_polyphase_filter_window_xtensa(synth_buffer, outPcm, numChannels);
+    __real_mmp3_pvmp3_polyphase_filter_window_xtensa(synth_buffer, outPcm, numChannels);
 }
 #endif
 

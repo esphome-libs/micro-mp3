@@ -31,7 +31,6 @@ function(mp3_get_sources)
         ${MP3_DIR}/pvmp3_dct_6.cpp
         ${MP3_DIR}/pvmp3_dct_9.cpp
         ${MP3_DIR}/pvmp3_decode_header.cpp
-        ${MP3_DIR}/pvmp3_decode_huff_cw.cpp
         ${MP3_DIR}/pvmp3_dequantize_sample.cpp
         ${MP3_DIR}/pvmp3_equalizer.cpp
         ${MP3_DIR}/pvmp3_framedecoder.cpp

@@ -79,13 +79,18 @@ Returns
 ; Include all pre-processor statements here. Include conditional
 ; compile variables also.
 ----------------------------------------------------------------------------*/
-#define Qfmt30(a)   (Int32)(a*((Int32)1<<30) + (a>=0?0.5F:-0.5F))
+/*
+ * microMP3 CHANGE: every product is one fxp_mul32_Q32, a single high-word
+ * multiply, in place of the Q30 helper's 64-bit product. A factor above 0.5 in
+ * magnitude is split into +/-1 plus a fraction below 0.5, so that it fits Q32
+ * without doubling the input, which would cost a bit of headroom.
+ */
+#define Qfmt32(a)    ((Int32)((a) * 4294967296.0))      /* |a| < 0.5 */
 
-#define cos_pi_6     Qfmt30(  0.86602540378444f)
-#define cos_2_pi_6   Qfmt30(  0.5f)
-#define cos_7_pi_12  Qfmt30( -0.25881904510252f)
-#define cos_3_pi_12  Qfmt30(  0.70710678118655f)
-#define cos_11_pi_12 Qfmt30( -0.96592582628907f)
+#define cos_pi_6_less_1       Qfmt32( -0.13397459621556)
+#define cos_7_pi_12           Qfmt32( -0.25881904510252)
+#define cos_3_pi_12_less_1    Qfmt32( -0.29289321881345)
+#define cos_11_pi_12_plus_1   Qfmt32(  0.03407417371093)
 
 /*----------------------------------------------------------------------------
 ; LOCAL FUNCTION DEFINITIONS
@@ -132,18 +137,20 @@ void pvmp3_dct_6(int32 vec[])
     tmp3 =  vec[3] - vec[2];
 
     vec[0]  = tmp0 + tmp2 ;
-    vec[2]  = fxp_mul32_Q30(tmp0 - tmp2,   cos_pi_6);
+    tmp2    = tmp0 - tmp2;
+    vec[2]  = fxp_mac32_Q32(tmp2, tmp2, cos_pi_6_less_1);
     vec[4]  = (vec[0] >> 1) - tmp1;
     vec[0] += tmp1;
 
-    tmp0    =  fxp_mul32_Q30(tmp3,  cos_7_pi_12);
-    tmp0    =  fxp_mac32_Q30(tmp4,  -cos_3_pi_12, tmp0);
-    vec[1]  =  fxp_mac32_Q30(tmp5,  cos_11_pi_12, tmp0);
+    tmp0    =  tmp3 + tmp4  - tmp5;
+    vec[3]  =  fxp_mac32_Q32(tmp0, tmp0, cos_3_pi_12_less_1);
 
-    vec[3]  =  fxp_mul32_Q30((tmp3 + tmp4  - tmp5), cos_3_pi_12);
-    tmp0    =  fxp_mul32_Q30(tmp3, cos_11_pi_12);
-    tmp0    =  fxp_mac32_Q30(tmp4,  cos_3_pi_12, tmp0);
-    vec[5]  =  fxp_mac32_Q30(tmp5,  cos_7_pi_12, tmp0);
+    /* each term is scaled before it is added, so no sum exceeds upstream's */
+    tmp4    =  fxp_mac32_Q32(tmp4, tmp4, cos_3_pi_12_less_1);
+    tmp0    =  fxp_mul32_Q32(tmp3, cos_7_pi_12) - tmp4;
+    vec[1]  =  tmp0 - fxp_msb32_Q32(tmp5, tmp5, cos_11_pi_12_plus_1);
+    tmp0    =  tmp4 - fxp_msb32_Q32(tmp3, tmp3, cos_11_pi_12_plus_1);
+    vec[5]  =  fxp_mac32_Q32(tmp0, tmp5, cos_7_pi_12);
 
 }
 

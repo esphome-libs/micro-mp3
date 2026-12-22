@@ -82,7 +82,8 @@
 /*
  * Bit-buffer readers, defined inline so the call and the per-call load/store of
  * pMainData->usedBits fold away at each call site. They are leaf functions hit
- * once per Huffman codeword and per sign bit.
+ * repeatedly while parsing the header, side information and scalefactors. (The
+ * Huffman decoder has its own reader, see pvmp3_huffman_parsing.cpp.)
  */
 #if defined(__GNUC__) || defined(__clang__)
 #define MP3_GETBITS_INLINE static inline __attribute__((always_inline))
@@ -182,22 +183,21 @@ MP3_GETBITS_INLINE uint32 getUpTo17bits(tmp3Bits *ptBitStream,
     return (uint32)(returnValue >> (24 - neededBits));
 }
 
-MP3_GETBITS_INLINE uint8 get1bit(tmp3Bits *ptBitStream)
+/*
+ * microMP3 ADDITION: 32 bits of a stream held in 32-bit words, first bit on
+ * top: bits pos.. of hi, then the first ones of lo. Only the low five bits of
+ * pos count, which the shift instructions take care of on Xtensa and RISC-V.
+ * Used by the Huffman and the Layer I and II decoders.
+ */
+MP3_GETBITS_INLINE uint32 window_peek(uint32 hi, uint32 lo, uint32 pos)
 {
-    uint32    offset;
-    uint32    bitIndex;
-    uint8   returnValue;
-
-    offset = (ptBitStream->usedBits) >> INBUF_ARRAY_INDEX_SHIFT;
-
-    returnValue  = *(ptBitStream->pBuffer + module(offset  , BUFSIZE));
-
-    bitIndex = module(ptBitStream->usedBits, INBUF_BIT_WIDTH);
-    ptBitStream->usedBits++;
-
-    returnValue = (returnValue << (bitIndex));
-
-    return (uint8)(returnValue >> 7);
+#if defined(__XTENSA__)
+    uint32 w;
+    __asm__("ssl %3\n\tsrc %0, %1, %2" : "=r"(w) : "r"(hi), "r"(lo), "r"(pos));
+    return w;
+#else
+    return (hi << (pos & 31)) | ((lo >> 1) >> (~pos & 31));
+#endif
 }
 
 /*----------------------------------------------------------------------------

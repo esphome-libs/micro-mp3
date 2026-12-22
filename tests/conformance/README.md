@@ -14,6 +14,8 @@ interleaved S16LE output against the raw `.pcm` reference over the full overlap:
   signal-to-noise ratio in dB. The RMS half of the accuracy criterion.
 - **max |diff|**, the largest absolute difference between a decoded and a
   reference sample, in 16-bit LSBs. The peak half.
+- **bias**, the mean signed difference (decoded minus reference) in LSBs, with
+  the sum and sample count behind it (`diffsum`, `n`).
 
 ## Gate
 
@@ -25,18 +27,30 @@ reference:
   ~101 dB PSNR).
 - **Peak bound:** max |diff| at most `2^-14` of full scale = **2 LSB** at 16-bit.
 
-That sweep is not in this set. Every gated vector but one still meets both the
-~101 dB RMS bound and the 2 LSB peak: Layer III lands at ~101.4-102.2 dB (107.9
-for the one-frame tag vectors), Layers I and II at ~101.5-105.2 dB. The
-exception is `M2L3_noise`, a full-scale noise signal, at 99.2 dB.
+That sweep is not in this set. Every gated vector still meets both the ~101 dB
+RMS bound and the 2 LSB peak: Layer III lands at ~104.9-108.5 dB (110.9 for the
+one-frame tag vectors), Layers I and II at ~105.1-111 dB (118 for `l2-fl14`), and
+all but one (`l3-test45`, 2 LSB) peak at 1 LSB.
 
-The gate's PSNR floor is **96 dB** (minimp3's threshold), set below `M2L3_noise`
-rather than at the full-accuracy ~101 dB so that vector passes; it stays well
-above the standard's "limited accuracy" tier (`2^-11/sqrt(12)`, ~4.6 LSB,
+The gate's PSNR floor is **96 dB** (minimp3's threshold), below the full-accuracy
+~101 dB to leave room for a deliberate trade; it stays well above the standard's
+"limited accuracy" tier (`2^-11/sqrt(12)`, ~4.6 LSB,
 ~77 dB). The peak bound is held at the full-accuracy 2 LSB for every vector.
 
-Thresholds are overridable (`MIN_PSNR`, `MAX_DIFF` environment variables, or
-`--min-psnr` / `--max-diff` on the `conformance` binary). CI runs the defaults.
+The gate also bounds the **mean error over all gated vectors together** at
+**+/-0.02 LSB**. ISO defines no such bound. It is here because a one-directional
+error, such as a truncating product left uncompensated, is easy to bring back
+and costs several dB against these 16-bit references while still clearing the
+96 dB floor: the polyphase window's uncompensated truncation measured -0.066
+LSB, the decoder now measures -0.006. Single vectors are not bias-gated, since
+some are one frame long and their mean is mostly noise.
+
+Thresholds are overridable (`MIN_PSNR`, `MAX_DIFF`, `MAX_BIAS` environment
+variables; `--min-psnr` / `--max-diff` on the `conformance` binary). CI runs the
+defaults. They sit below what the decoder achieves on purpose: a change that
+trades accuracy for speed can pass by lowering one, and that lowering then shows
+in the diff as a deliberate decision. Output is never compared against fixed
+hashes.
 
 ## Vectors
 
@@ -102,13 +116,15 @@ cd tests/conformance
 The script fetches the vectors (once; cached in `vectors/` afterward), builds
 the harness, decodes every vector, and prints one line each plus a final gate
 verdict. Each line reports the decoded/reference sizes, recoverable frame-skip
-count, the offset-0 metrics, and the best-aligned metrics:
+count, the offset-0 metrics, the best-aligned metrics, and the bias at the best
+alignment:
 
 ```text
 VECTOR                         RESULT
-l3-compl.bit    rate=48000 ch=1 dec/ch=248832 ref/ch=248832 errs=0 | PSNR@0=102.18 maxdiff@0=1 | off=0 PSNR=102.18 maxdiff=1 | PASS
+l3-compl.bit    rate=48000 ch=1 dec/ch=248832 ref/ch=248832 errs=0 | PSNR@0=106.45 maxdiff@0=1 | off=0 PSNR=106.45 maxdiff=1 | bias=-0.0033 diffsum=-811 n=248832 | PASS
 ...
-RESULT: all 69 gated Layer I/II/III vectors >= 96 dB PSNR and <= 2 LSB peak
+Mean error over all gated vectors: -0.0066 LSB (7687484 samples, limit +/-0.02)
+RESULT: all 69 gated Layer I/II/III vectors >= 96 dB PSNR and <= 2 LSB peak; mean error -0.0066 LSB within +/-0.02
 ```
 
 `PASS`/`FAIL` is per the gate above. `NODATA` marks a stream this decoder does

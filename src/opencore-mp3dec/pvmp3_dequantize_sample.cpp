@@ -128,6 +128,36 @@ const int32 pow_2_1_fourth[4] =
     Q30_fmt(1.41421356237310),   Q30_fmt(1.68179283050743)
 };
 
+/* x^(4/3) * 2^(k/4) in Q25, for the quantized values x = 0..15 */
+#define SMALL_VALUES 16
+static const uint32 pow_4_3_small[4][SMALL_VALUES] =
+{
+    {
+                 0u,   33554432u,   84551870u,  145181595u,
+         213057363u,  286886358u,  365834696u,  449311235u,
+         536870912u,  628164281u,  722908323u,  820868276u,
+         921845669u, 1025670099u, 1132193366u, 1241285180u,
+    },
+    {
+                 0u,   39903169u,  100549686u,  172650986u,
+         253369332u,  341167298u,  435053224u,  534324118u,
+         638450708u,  747017432u,  859687721u,  976182394u,
+        1096265429u, 1219734179u, 1346412406u, 1476145168u,
+    },
+    {
+                 0u,   47453133u,  119574402u,  205317781u,
+         301308612u,  405718579u,  517368389u,  635422042u,
+         759250125u,  888358445u, 1022346755u, 1160883049u,
+        1303686648u, 1450516564u, 1601163213u, 1755442337u,
+    },
+    {
+                 0u,   56431603u,  142198729u,  244165366u,
+         358318345u,  482483420u,  615258169u,  755648414u,
+         902905651u, 1056442184u, 1215782035u, 1380530381u,
+        1550353437u, 1724964618u, 1904114686u, 2087584517u,
+    },
+};
+
 const int32 two_cubic_roots[7] =
 {
     Q29_fmt(0),                  Q29_fmt(1.25992104989487),
@@ -203,6 +233,109 @@ int32 power_1_third(int32 xx)
 }
 
 
+/* x >> shift rounded to nearest, for 0 <= x < 2^31; 0 from a shift of 32 on */
+static inline int32 shift_right_rounded(uint32 x, int32 shift)
+{
+    if (shift > 31)
+    {
+        return 0;
+    }
+    return (int32)((x + ((1u << shift) >> 1)) >> shift);
+}
+
+/*
+ * x^(4/3) * 2^(gain/4) in Q24 for any quantized magnitude x > 0. Kept out of
+ * dequantize_run()'s loop, which has no registers to spare for it.
+ */
+static MP3_NOINLINE int32 dequantize_any(int32 x, int32 gain)
+{
+    int32 frac  = pow_2_1_fourth[gain & 0x3];
+    int32 shift = 12 + (gain >> 2);
+    int32 value;
+
+    if (x <= 512)
+    {
+        /* Q21 * Q27 = Q16, then * Q30 = Q14; unsigned, or GCC splits the second product */
+        value = (int32)(((uint64)((uint32)x << 21) * (uint32)power_one_third[x]) >> 32);
+        value = (int32)(((uint64)(uint32)value * (uint32)frac) >> 32);
+        shift -= 2;
+    }
+    else
+    {
+        value = fxp_mul32_Q30(x << 16, power_1_third(x));           /* Q12 */
+        value = fxp_mul32_Q30(value, frac);
+    }
+
+    if (shift <= 0)
+    {
+        return shift_right_rounded((uint32)value, -shift);
+    }
+    return sat_shift_left(value, shift);
+}
+
+/*
+ * microMP3 CHANGE: dequantize one run of lines that share a gain, in place:
+ *
+ *     sign(x) * |x|^(4/3) * 2^(gain/4), in Q24
+ *
+ * Upstream multiplied every value by its cube root (a call) and by the gain's
+ * fraction, three rounded 64-bit products, holding the result in Q12 between
+ * them. Nearly all quantized values are below 16; those now come from a table
+ * with one rounded shift, which is also more accurate.
+ */
+#define DEQUANTIZE_LINE(line)                                               \
+    {                                                                       \
+        int32 x = (line);                                                   \
+        if (x)                                                              \
+        {                                                                   \
+            uint32 magnitude = (uint32)pv_abs(x);                           \
+            int32 value;                                                    \
+            if (MP3_RARE(magnitude >= table_values))                        \
+            {                                                               \
+                value = dequantize_any((int32)magnitude, gain);             \
+            }                                                               \
+            else                                                            \
+            {                                                               \
+                value = (int32)((table[magnitude] + round) >> shift);       \
+            }                                                               \
+            (line) = (x < 0) ? -value : value;                              \
+        }                                                                   \
+    }
+
+static MP3_NOINLINE void dequantize_run(int32 *is, const int32 *end, int32 gain)
+{
+    const uint32 *table = pow_4_3_small[gain & 0x3];
+    int32 shift = 1 - (gain >> 2);              /* the table's Q25 to Q24, less the gain */
+    uint32 table_values = SMALL_VALUES;
+
+    uint32 round;
+
+    if (shift < 0)
+    {
+        shift = 0;
+        round = 0;
+        table_values = 0;           /* the result needs scaling up */
+    }
+    else if (shift > 31)
+    {
+        shift = 31;
+        round = 0;                  /* everything becomes 0 */
+    }
+    else
+    {
+        round = (1u << shift) >> 1;
+    }
+
+    /* bands, windows and used_freq_lines are all even: two lines per turn */
+    for (; is < end; is += 2)
+    {
+        DEQUANTIZE_LINE(is[0]);
+        DEQUANTIZE_LINE(is[1]);
+    }
+}
+#undef DEQUANTIZE_LINE
+
+
 /*----------------------------------------------------------------------------
 ; FUNCTION CODE
 ----------------------------------------------------------------------------*/
@@ -215,277 +348,72 @@ void pvmp3_dequantize_sample(int32 is[SUBBANDS_NUMBER*FILTERBANK_BANDS],
                              int32  used_freq_lines,
                              mp3Header *info)
 {
-    int32 ss;
     int32 cb = 0;
-    int32 global_gain;
     int32 sfreq = info->sampling_frequency + info->version_x + (info->version_x << 1);
-
-    /* apply formula per block type */
+    const int16 *long_bands  = mp3_sfBandIndex[sfreq].l;
+    const int16 *short_bands = mp3_sfBandIndex[sfreq].s;
+    int32 long_end = 22;            /* long bands, then short ones from short_start */
+    int32 short_start = 13;
+    int32 mixed_short_block = 0;
 
     if (gr_info->window_switching_flag && (gr_info->block_type == 2))
     {
-        int32 next_cb_boundary;
-        int32 cb_begin = 0;
-        int32 cb_width = 0;
-        int32 mixstart = 8;                                       /* added 2003/08/21  efs */
-
-        if (info->version_x != MPEG_1)
-        {
-            mixstart = 6;                                   /* different value in MPEG2 LSF */
-        }
-
         if (gr_info->mixed_block_flag)
         {
-            next_cb_boundary = mp3_sfBandIndex[sfreq].l[1];  /* LONG blocks: 0,1,3 */
+            /*
+             * long-block region of mixed blocks: 2 subbands (36 lines) for every
+             * config except MPEG2.5 @ 8 kHz, where l[6] = 72 spans 4 subbands
+             */
+            long_end = (info->version_x == MPEG_1) ? 8 : 6;
+            short_start = 3;
+            mixed_short_block = 1;
         }
         else
         {
-            next_cb_boundary = mp3_sfBandIndex[sfreq].s[1] * 3; /* pure SHORT block */
-            cb_width = 0;
+            long_end = 0;
+            short_start = 0;
         }
-
-        global_gain =  gr_info->global_gain;
-        int32 two_raise_one_fourth = pow_2_1_fourth[global_gain&0x3];
-        global_gain = 12 + (global_gain >> 2);
-
-        for (ss = 0 ; ss < used_freq_lines ; ss++)
-        {
-            if (ss == next_cb_boundary)
-            {
-                cb++;       /*  critical band counter */
-                if (gr_info->mixed_block_flag)
-                {
-                    if (next_cb_boundary == mp3_sfBandIndex[sfreq].l[mixstart])
-                    {
-                        next_cb_boundary = mp3_sfBandIndex[sfreq].s[4] * 3;
-
-                        cb_begin = mp3_sfBandIndex[sfreq].s[3] * 3;
-                        cb_width = 3;
-                        cb = 3;
-                    }
-                    else if (ss < mp3_sfBandIndex[sfreq].l[mixstart])
-                    {
-                        next_cb_boundary = mp3_sfBandIndex[sfreq].l[cb+1];
-                    }
-                    else
-                    {
-                        next_cb_boundary = mp3_sfBandIndex[sfreq].s[cb+1] * 3;
-
-                        cb_width = cb;
-                        cb_begin = mp3_sfBandIndex[sfreq].s[cb] * 3;
-                    }
-
-                    if (ss < mp3_sfBandIndex[sfreq].l[mixstart])
-                    {   /*  long-block region of mixed blocks: 2 subbands (36
-                         *  lines) for every config except MPEG2.5 @ 8 kHz,
-                         *  where l[mixstart]=l[6]=72 spans 4 subbands.        */
-                        global_gain  = (gr_info->global_gain);
-                        global_gain -= (1 + gr_info->scalefac_scale) *
-                                       (scalefac->l[cb] + gr_info->preflag * pretab[cb]) << 1;
-
-                        two_raise_one_fourth = pow_2_1_fourth[global_gain&0x3];
-                        global_gain = 12 + (global_gain >> 2);
-                    }
-                }
-                else
-                {
-                    next_cb_boundary = mp3_sfBandIndex[sfreq].s[cb+1] * 3;
-                    cb_width = cb;
-                    cb_begin = mp3_sfBandIndex[sfreq].s[cb] * 3;
-                }
-
-            }   /*  end-if ( ss == next_cb_boundary) */
-
-            /* Do long/short dependent scaling operations. */
-            if ((gr_info->mixed_block_flag == 0) || (gr_info->mixed_block_flag && (ss >= mp3_sfBandIndex[sfreq].l[mixstart])))
-            {
-                int32 temp2 = fxp_mul32_Q32((ss - cb_begin) << 16, mp3_shortwindBandWidths[sfreq][cb_width]);
-                temp2 = (temp2 + 1) >> 15;
-
-                /*
-                 * microMP3 FIX: temp2 is the short-block sub-window index
-                 * (0..2). In a spec-compliant stream the fxp_mul32_Q32 above
-                 * always produces one of those three values, but adversarial
-                 * input can drive it negative or past 2, causing out-of-bounds
-                 * reads on subblock_gain[3] and scalefac->s[13][cb]. Clamp.
-                 * Found by UBSan fuzzing.
-                 */
-                if (temp2 < 0)
-                {
-                    temp2 = 0;
-                }
-                else if (temp2 > 2)
-                {
-                    temp2 = 2;
-                }
-
-                global_gain  = (gr_info->global_gain);
-                global_gain -=  gr_info->subblock_gain[temp2] << 3;
-                global_gain -= (1 + gr_info->scalefac_scale) * (scalefac->s[temp2][cb] << 1);
-
-                two_raise_one_fourth = pow_2_1_fourth[global_gain&0x3];
-                global_gain = 12 + (global_gain >> 2);
-
-            }
-
-
-            /*
-             *       xr[sb][ss] = 2^(global_gain/4)
-             */
-
-            /* Scale quantized value. */
-
-            /* 0 < abs(is[ss]) < 8192 */
-
-            int32 tmp = fxp_mul32_Q30((is[ss] << 16), power_1_third(pv_abs(is[ ss])));
-
-            tmp = fxp_mul32_Q30(tmp, two_raise_one_fourth);
-
-            if (global_gain < 0)
-            {
-                int32 temp = - global_gain;
-                if (temp < 32)
-                {
-                    is[ss] = (tmp >> temp);
-                }
-                else
-                {
-                    is[ss] = 0;
-                }
-            }
-            else
-            {
-                is[ss] = sat_shift_left(tmp, global_gain);
-            }
-
-        }  /*   for (ss=0 ; ss < used_freq_lines ; ss++)   */
-
     }
-    else
+
+    for (cb = 0; cb < long_end && long_bands[cb] < used_freq_lines; cb++)
     {
+        int32 gain = gr_info->global_gain;
+        int32 end = long_bands[cb+1];
 
-        for (cb = 0 ; cb < 22 ; cb++)
+        /* as upstream: a mixed block's first band gets no scalefactor */
+        if (cb > 0 || !mixed_short_block)
         {
+            gain -= (1 + gr_info->scalefac_scale) *
+                    (scalefac->l[cb] + gr_info->preflag * pretab[cb]) << 1;
+        }
+        if (end > used_freq_lines)
+        {
+            end = used_freq_lines;
+        }
+        dequantize_run(&is[long_bands[cb]], &is[end], gain);
+    }
 
-            /* Compute overall (global) scaling. */
+    /* each short band holds its three windows one after the other */
+    for (cb = short_start; cb < 13 && short_bands[cb] * 3 < used_freq_lines; cb++)
+    {
+        int32 width = short_bands[cb+1] - short_bands[cb];
+        int32 begin = short_bands[cb] * 3;
 
-            global_gain  = (gr_info->global_gain);
+        for (int32 window = 0; window < 3 && begin < used_freq_lines; window++)
+        {
+            int32 gain = gr_info->global_gain;
+            int32 end = begin + width;
 
-            global_gain -= (1 + gr_info->scalefac_scale) *
-                           (scalefac->l[cb] + gr_info->preflag * pretab[cb]) << 1;
-
-
-            int32 two_raise_one_fourth = pow_2_1_fourth[global_gain&0x3];
-            global_gain = 12 + (global_gain >> 2);
-
-            /*
-             *       xr[sb][ss] = 2^(global_gain/4)
-             */
-
-            /* Scale quantized value. */
-
-            if (used_freq_lines >= mp3_sfBandIndex[sfreq].l[cb+1])
+            gain -= gr_info->subblock_gain[window] << 3;
+            gain -= (1 + gr_info->scalefac_scale) * (scalefac->s[window][cb] << 1);
+            if (end > used_freq_lines)
             {
-                if (global_gain <= 0)
-                {
-                    global_gain = - global_gain;
-                    if (global_gain < 32)
-                    {
-                        for (ss = mp3_sfBandIndex[sfreq].l[cb]; ss < mp3_sfBandIndex[sfreq].l[cb+1]; ss += 2)
-                        {
-                            int32 tmp =  is[ss];
-                            if (tmp)
-                            {
-                                tmp = fxp_mul32_Q30((tmp << 16), power_1_third(pv_abs(tmp)));
-                                is[ss] = fxp_mul32_Q30(tmp, two_raise_one_fourth) >> global_gain;
-                            }
-                            tmp =  is[ss+1];
-                            if (tmp)
-                            {
-                                tmp = fxp_mul32_Q30((tmp << 16), power_1_third(pv_abs(tmp)));
-                                is[ss+1] = fxp_mul32_Q30(tmp, two_raise_one_fourth) >> global_gain;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        pv_memset(&is[ mp3_sfBandIndex[sfreq].l[cb]],
-                                  0,
-                                  (mp3_sfBandIndex[sfreq].l[cb+1] - mp3_sfBandIndex[sfreq].l[cb])*sizeof(*is));
-                    }
-                }
-                else
-                {
-                    for (ss = mp3_sfBandIndex[sfreq].l[cb]; ss < mp3_sfBandIndex[sfreq].l[cb+1]; ss += 2)
-                    {
-                        int32 tmp =  is[ss];
-                        if (tmp)
-                        {
-                            tmp = fxp_mul32_Q30((tmp << 16), power_1_third(pv_abs(tmp)));
-                            is[ss] = sat_shift_left(fxp_mul32_Q30(tmp, two_raise_one_fourth), global_gain);
-                        }
-
-                        tmp =  is[ss+1];
-                        if (tmp)
-                        {
-                            tmp = fxp_mul32_Q30((tmp << 16), power_1_third(pv_abs(tmp)));
-                            is[ss+1] = sat_shift_left(fxp_mul32_Q30(tmp, two_raise_one_fourth), global_gain);
-                        }
-                    }
-                }
+                end = used_freq_lines;
             }
-            else
-            {
-                if (global_gain <= 0)
-                {
-                    global_gain = - global_gain;
-                    if (global_gain < 32)
-                    {
-                        for (ss = mp3_sfBandIndex[sfreq].l[cb]; ss < used_freq_lines; ss += 2)
-                        {
-                            int32 tmp =  is[ss];
-                            if (tmp)
-                            {
-                                tmp = fxp_mul32_Q30((tmp << 16), power_1_third(pv_abs(tmp)));
-                                is[ss] = fxp_mul32_Q30(tmp, two_raise_one_fourth) >> global_gain;
-                            }
-                            tmp =  is[ss+1];
-                            if (tmp)
-                            {
-                                tmp = fxp_mul32_Q30((tmp << 16), power_1_third(pv_abs(tmp)));
-                                is[ss+1] = fxp_mul32_Q30(tmp, two_raise_one_fourth) >> global_gain;
-                            }
-                        }
-
-                    }
-                    else
-                    {
-                        pv_memset(&is[ mp3_sfBandIndex[sfreq].l[cb]],
-                                  0,
-                                  (mp3_sfBandIndex[sfreq].l[cb+1] - mp3_sfBandIndex[sfreq].l[cb])*sizeof(*is));
-                    }
-                }
-                else
-                {
-                    for (ss = mp3_sfBandIndex[sfreq].l[cb]; ss < used_freq_lines; ss++)
-                    {
-                        int32 tmp =  is[ss];
-
-                        if (tmp)
-                        {
-                            tmp = fxp_mul32_Q30((tmp << 16), power_1_third(pv_abs(tmp)));
-                            is[ss] = sat_shift_left(fxp_mul32_Q30(tmp, two_raise_one_fourth), global_gain);
-                        }
-                    }
-                }
-
-                cb = 22;  // force breaking out of the loop
-
-            } /*  if ( used_freq_lines >= mp3_sfBandIndex[sfreq].l[cb+1]) */
-
-        }   /* for (cb=0 ; cb < 22 ; cb++)  */
-
-    }   /*  if (gr_info->window_switching_flag && (gr_info->block_type == 2))  */
+            dequantize_run(&is[begin], &is[end], gain);
+            begin = end;
+        }
+    }
 
 
     pv_memset(&is[used_freq_lines],

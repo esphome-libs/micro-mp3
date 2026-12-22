@@ -76,6 +76,12 @@ endforeach()
 
 enable_testing()
 
+# Every external symbol of the OpenCore fork must carry the prefix from
+# src/opencore-mp3dec/symbol_prefix.h
+add_test(NAME symbol_prefix
+         COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIBRARY=$<TARGET_FILE:micro_mp3>
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_prefix.cmake)
+
 set(DECODER_TESTS
     stream_info_contract
     chunked_invariance
@@ -102,6 +108,7 @@ if(MICRO_MP3_LAYER12)
     list(APPEND DECODER_TESTS
         layer1_synthetic
         layer_change
+        layer3_resumes
         layer2_synthetic
         layer2_extreme_codes
         layer12_confirmation

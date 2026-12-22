@@ -225,7 +225,7 @@ extern "C"
          * Length in bytes, padding included, of the frame at the start of the
          * input when its header is free format (bitrate index 0), which gives
          * no length of its own. The caller measures it (the distance to the
-         * next header). 0, or a length above BUFSIZE (BUFSIZE - 512 for
+         * next header). 0, or a length above BUFSIZE - 4 (BUFSIZE - 512 for
          * Layer III, whose main data shares the BUFSIZE ring with the bit
          * reservoir), rejects a free-format frame with
          * UNSUPPORTED_FREE_BITRATE. Ignored for any other bitrate index.

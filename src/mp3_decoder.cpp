@@ -22,7 +22,7 @@
 
 #include "opencore-mp3dec/pvmp3_audio_type_defs.h"
 #include "opencore-mp3dec/pvmp3_dec_defs.h"
-#include "opencore-mp3dec/pvmp3_framedecoder.h"
+#include "opencore-mp3dec/pvmp3_framedecoder.h"  // IWYU pragma: keep (calls are renamed by symbol_prefix.h)
 #include "opencore-mp3dec/pvmp3decoder_api.h"
 
 #ifdef ESP_PLATFORM

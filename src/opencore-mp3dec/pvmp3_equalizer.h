@@ -88,7 +88,8 @@ extern "C"
 
     void pvmp3_equalizer(int32 *inData,
     e_equalization equalizerType,
-    int32 *pt_work_buff);
+    int32 *pt_work_buff,
+    int32 steps);
 
 #ifdef __cplusplus
 }
