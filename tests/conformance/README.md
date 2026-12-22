@@ -29,8 +29,8 @@ reference:
 
 That sweep is not in this set. Every gated vector still meets both the ~101 dB
 RMS bound and the 2 LSB peak: Layer III lands at ~104.9-108.5 dB (110.9 for the
-one-frame tag vectors), Layers I and II at ~104.8-111.0 dB, and all but one
-(`l3-test45`, 2 LSB) peak at 1 LSB.
+one-frame tag vectors), Layers I and II at ~105.1-111 dB (118 for `l2-fl14`), and
+all but one (`l3-test45`, 2 LSB) peak at 1 LSB.
 
 The gate's PSNR floor is **96 dB** (minimp3's threshold), below the full-accuracy
 ~101 dB to leave room for a deliberate trade; it stays well above the standard's

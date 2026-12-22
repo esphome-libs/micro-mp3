@@ -138,24 +138,23 @@ uint32 getbits_crc(tmp3Bits *inputStream,  /* bit stream structure */
 ; FUNCTION CODE
 ----------------------------------------------------------------------------*/
 
+/*
+ * microMP3 CHANGE: the data is XORed in at once, at the top of a 32-bit
+ * register that holds the CRC in its high half, and divided there bit by bit.
+ * Upstream compared each data bit with the CRC's top bit, through the pointer.
+ * The result is the same. length is 1 to 32.
+ */
 void calculate_crc(uint32 data,
                    uint32 length,
                    uint32 *crc)
 {
-    uint32  carry;
-    uint32  masking = 1 << length;
+    uint32 reg = (*crc << 16) ^ (data << (32 - length));
 
-    while ((masking >>= 1))
+    for (int32 left = (int32)length; left > 0; left--)
     {
-        carry = *crc & 0x8000;
-        *crc <<= 1;
-        if (!carry ^ !(data & masking))
-        {
-            *crc ^= CRC16_POLYNOMIAL;
-        }
+        uint32 carry = (uint32)((int32)reg >> 31);
+        reg = (reg << 1) ^ (carry & ((uint32)CRC16_POLYNOMIAL << 16));
     }
-    *crc &= 0xffff;
+
+    *crc = reg >> 16;
 }
-
-
-

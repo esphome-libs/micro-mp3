@@ -2358,6 +2358,87 @@ static bool test_layer_change() {
     return true;
 }
 
+// Layer I and II frames inserted between two frames of a Layer III stream: the
+// stream goes on as if nothing had happened, although its next frames refer to
+// main data from before the switch and Layer I/II frames are unpacked into the
+// bit reservoir that holds it. Only the synthesis filterbank's history (480
+// samples) differs after the seam. Covers dropped (over-allocated) frames too.
+static bool test_layer3_resumes() {
+    struct Case {
+        const char* layer3;
+        const char* layer2;
+        int channels;
+        bool lsf;
+        size_t step;  // frames between the places tried
+    };
+    // The VBR stream refers back furthest, so it is tried most densely
+    static const Case CASES[] = {
+        {"sine_stereo_44100_vbr.mp3", "sine_stereo_44100_l2.mp2", 2, false, 2},
+        {"sine_stereo_44100_noxing.mp3", "sine_stereo_44100_l2.mp2", 2, false, 7},
+        {"sine_mono_24000_8kbps.mp3", "sine_mono_24000_l2.mp2", 1, true, 7},
+    };
+    for (const Case& c : CASES) {
+        std::vector<uint8_t> mp3 = read_file(c.layer3);
+        const std::vector<uint8_t> layer2 = read_file(c.layer2);
+        CHECK(!mp3.empty());
+        CHECK(layer2.size() > 1000);
+        // Drop the first frame: a Xing/Info header would bring gapless trimming
+        mp3.erase(mp3.begin(), mp3.begin() + static_cast<std::ptrdiff_t>(
+                                                 frame_length_at(mp3.data(), mp3.size())));
+        const DecodeOutput ref = decode_with_empty_polls(mp3, SIZE_MAX, false);
+        CHECK(!ref.errored);
+
+        // The second Layer II frame with every allocation set to its maximum
+        std::vector<uint8_t> dropped = layer2;
+        size_t second = 4;
+        while (dropped[second] != layer2[0] || dropped[second + 1] != layer2[1]) {
+            second++;
+            CHECK(second + 20 < dropped.size());
+        }
+        for (size_t i = second + 4; i < second + 20; i++) {
+            dropped[i] = 0xFF;
+        }
+        const std::vector<uint8_t> inserts[] = {layer2, dropped,
+                                                make_layer1_stream(c.channels, 10, false, c.lsf)};
+
+        std::vector<size_t> starts;
+        for (size_t pos = 0; pos + 4 <= mp3.size();) {
+            const size_t len = frame_length_at(mp3.data() + pos, mp3.size() - pos);
+            if (len < 4) {
+                break;
+            }
+            starts.push_back(pos);
+            pos += len;
+        }
+        CHECK(starts.size() > 12);
+        const size_t frame_samples = static_cast<size_t>(c.lsf ? 576 : 1152);
+
+        for (size_t which = 0; which < 3; which++) {
+            for (size_t cut = 3; cut + 3 < starts.size(); cut += c.step) {
+                const std::ptrdiff_t at = static_cast<std::ptrdiff_t>(starts[cut]);
+                std::vector<uint8_t> data(mp3.begin(), mp3.begin() + at);
+                data.insert(data.end(), inserts[which].begin(), inserts[which].end());
+                data.insert(data.end(), mp3.begin() + at, mp3.end());
+                const DecodeOutput out = decode_with_empty_polls(data, SIZE_MAX, false);
+                CHECK(!out.errored);
+                CHECK_EQ(out.info_changed_events, 2);
+                CHECK_EQ(out.decode_errors, ref.decode_errors + (which == 1 ? 1 : 0));
+
+                const size_t tail =
+                    ((starts.size() - cut) * frame_samples - 480) * static_cast<size_t>(c.channels);
+                CHECK(tail < ref.pcm.size() && tail < out.pcm.size());
+                if (!std::equal(ref.pcm.end() - static_cast<std::ptrdiff_t>(tail), ref.pcm.end(),
+                                out.pcm.end() - static_cast<std::ptrdiff_t>(tail))) {
+                    std::printf("    %s: insert %zu at frame %zu changes the audio after it\n",
+                                c.layer3, which, cut);
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 #else
 
 // Without MICRO_MP3_LAYER12, Layer I and II frames are not recognized: a
@@ -2973,6 +3054,7 @@ static const TestCase TESTS[] = {
 #ifdef MICRO_MP3_LAYER12
     {"layer1_synthetic", test_layer1_synthetic},
     {"layer_change", test_layer_change},
+    {"layer3_resumes", test_layer3_resumes},
     {"layer2_synthetic", test_layer2_synthetic},
     {"layer2_extreme_codes", test_layer2_extreme_codes},
     {"layer12_confirmation", test_layer12_confirmation},

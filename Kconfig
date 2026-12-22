@@ -60,7 +60,7 @@ menu "microMP3 Decoder"
             streams, as used in DAB and DVB broadcast audio. MP3 files and
             streams are Layer III and decode either way.
 
-            Adds about 8.5 KB of flash (ESP32-S3) and 256 bytes to the input
+            Adds about 5.5 KB of flash (ESP32-S3) and 256 bytes to the input
             buffer. Off, Layer I and II frames are not recognized: the decoder
             skips them as it skips any other non-MP3 data.
 

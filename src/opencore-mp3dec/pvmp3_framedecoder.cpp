@@ -241,8 +241,8 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     }
 
     /*
-     * microMP3 ADDITION: a Layer I or II frame is decoded from the input buffer
-     * in place (no bit reservoir), so the whole frame must be present before
+     * microMP3 ADDITION: a Layer I or II frame does not continue in the next
+     * one (no bit reservoir), so the whole frame must be present before
      * anything past the header, the CRC word included, is read.
      */
 #ifdef MICRO_MP3_LAYER12
@@ -626,7 +626,8 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                 if (gr == 0)
                 {
                     pvmp3_poly_phase_synthesis_start(pChVars[ch],
-                                                     pExt->equalizerType);
+                                                     pExt->equalizerType,
+                                                     blockSteps);
                 }
 
 
@@ -762,7 +763,8 @@ int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
             if (pVars->synthGranulesLeft > 0)
             {
                 pvmp3_poly_phase_synthesis_start(&pVars->perChan[ch],
-                                                 (e_equalization)pVars->synthEqualizer);
+                                                 (e_equalization)pVars->synthEqualizer,
+                                                 blockSteps);
             }
         }
     }

@@ -186,18 +186,6 @@ MP3_GETBITS_INLINE uint32 ring_word(const uint8 *ring, uint32 word)
 #endif
 }
 
-/* The next 32 bits: bits pos.. of hi, then the first ones of lo */
-MP3_GETBITS_INLINE uint32 window_peek(uint32 hi, uint32 lo, uint32 pos)
-{
-#if defined(__XTENSA__)
-    uint32 w;
-    __asm__("ssl %3\n\tsrc %0, %1, %2" : "=r"(w) : "r"(hi), "r"(lo), "r"(pos));
-    return w;
-#else
-    return (hi << pos) | ((lo >> 1) >> (31 - pos));
-#endif
-}
-
 #define WINDOW_REFILL(ring, word, hi, lo, pos)  \
     if (MP3_RARE((pos) >= 32))                  \
     {                                           \

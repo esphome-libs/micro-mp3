@@ -229,7 +229,7 @@ The default is `CONFIG_MICRO_MP3_PREFER_PSRAM` when `SPIRAM` is enabled and `CON
 | ------ | ----------- |
 | `CONFIG_MICRO_MP3_LAYER12` | Also decode MPEG 1 and MPEG 2 Layer I and Layer II (off by default) |
 
-MP3 is Layer III. Layer I (`.mp1`) and Layer II (`.mp2`, used in DAB and DVB broadcast audio) are rarely needed, so their decoding is compiled out unless `CONFIG_MICRO_MP3_LAYER12` is set; host builds use the CMake option `-DMICRO_MP3_LAYER12=ON`. It adds about 8.5 KB of flash on the ESP32-S3 and 256 bytes of RAM (`MP3_INPUT_BUFFER_SIZE` grows from 1536 to 1792 bytes). Off, Layer I and II frames are skipped like any other non-MP3 data, and the decoder behaves as a Layer III-only build.
+MP3 is Layer III. Layer I (`.mp1`) and Layer II (`.mp2`, used in DAB and DVB broadcast audio) are rarely needed, so their decoding is compiled out unless `CONFIG_MICRO_MP3_LAYER12` is set; host builds use the CMake option `-DMICRO_MP3_LAYER12=ON`. It adds about 5.5 KB of flash on the ESP32-S3 and 256 bytes of RAM (`MP3_INPUT_BUFFER_SIZE` grows from 1536 to 1792 bytes). Off, Layer I and II frames are skipped like any other non-MP3 data, and the decoder behaves as a Layer III-only build.
 
 With it on, the layer is detected from each frame header, so `.mp1`, `.mp2` and `.mp3` streams need no configuration, and `get_layer()` reports it. A change of layer mid-stream is reported as `MP3_STREAM_INFO_CHANGED`. Multichannel MPEG-2 Layer II streams decode as their backward-compatible stereo mix. Gapless trimming applies to Layer III only (Layer I and II streams carry no Xing/LAME data).
 
@@ -277,7 +277,7 @@ Total internal allocation: ~22.4KB (decoder state + input buffer), made on the f
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and a mid-stream layer change, and output buffers smaller than an MP3 frame, which must give byte-identical output.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests

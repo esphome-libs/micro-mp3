@@ -134,9 +134,9 @@
  *
  * A block is normally a Layer III granule of FILTERBANK_BANDS (18) steps;
  * Layer II frames use two such blocks. A Layer I frame is one block of 12
- * steps: the equalizer still fills all 18 step slots, the 12 real steps land
- * in the slots nearest the history (step k at circ_buffer[544 - 32k], as for
- * Layer III), and the unused slots below are never read.
+ * steps, which land in the slots nearest the history (step k at
+ * circ_buffer[544 - 32k], as for Layer III); the six slots below are neither
+ * written nor read.
  *
  * Each step's DCT runs in place on its own 32 entries of circ_buffer, and the
  * window reads only that step and older ones, so stopping after step k and
@@ -146,14 +146,16 @@
  */
 
 void pvmp3_poly_phase_synthesis_start(tmp3dec_chan   *pChVars,
-                                      e_equalization equalizerType)
+                                      e_equalization equalizerType,
+                                      int32          blockSteps)
 {
     /*
      *  Equalizer
      */
     pvmp3_equalizer(pChVars->circ_buffer,
                     equalizerType,
-                    pChVars->work_buf_int32);
+                    pChVars->work_buf_int32,
+                    blockSteps);
 }
 
 

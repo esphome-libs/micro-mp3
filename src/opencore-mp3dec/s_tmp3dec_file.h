@@ -102,7 +102,16 @@ extern "C"
         mp3ScaleFactors scaleFactors[CHAN];
         mp3SideInfo     sideInfo;
         tmp3Bits        mainDataStream;
-        uint8           mainDataBuffer[BUFSIZE];
+        /*
+         * microMP3 CHANGE: a Layer I or II frame, which has no main data, is
+         * unpacked into the reservoir as 32-bit words; what Layer III may
+         * still need of it is saved meanwhile (pvmp3_layer12.cpp)
+         */
+        union
+        {
+            uint8       mainDataBuffer[BUFSIZE];
+            uint32      frameWords[BUFSIZE / 4];
+        };
         tmp3Bits        inputStream;
         /*
          * microMP3 CHANGE: resumable polyphase synthesis. pvmp3_framedecoder()
