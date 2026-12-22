@@ -212,7 +212,7 @@ This chip is older than revision 3, so ESP-IDF's PSRAM cache workaround is on, a
 
 A single MP3 stream decodes 5.4x to 7.2x faster than real-time on the ESP32 with PSRAM, depending on bitrate: its PSRAM is quad rather than octal, and one small cache per core serves both code from flash and data in PSRAM. Per-task time roughly doubles with two concurrent streams under PSRAM bus contention. Four streams still decode in real time at all three bitrates.
 
-The single task runs on core 0. The same task pinned to core 1 takes about 2.9s instead of 4.8s for the 128 kbps clip: ESP-IDF maps the first 2 MB of PSRAM through core 0's cache whichever core reads it, so on core 1 the decoder state and the code no longer compete for one cache. An application with an otherwise idle core 0 can gain from decoding on core 1.
+The single task runs on core 0. The same task pinned to core 1 takes about 40% less time: ESP-IDF maps the first 2 MB of PSRAM through core 0's cache whichever core reads it, so on core 1 the decoder state and the code no longer compete for one cache. An application with an otherwise idle core 0 can gain from decoding on core 1.
 
 #### ESP32 without PSRAM (240 MHz, 40 MHz DIO flash)
 

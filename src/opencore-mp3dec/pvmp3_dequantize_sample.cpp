@@ -244,7 +244,7 @@ static inline int32 shift_right_rounded(uint32 x, int32 shift)
 }
 
 /*
- * x^(4/3) * 2^(gain/4) in Q12 for any quantized magnitude x > 0. Kept out of
+ * x^(4/3) * 2^(gain/4) in Q24 for any quantized magnitude x > 0. Kept out of
  * dequantize_run()'s loop, which has no registers to spare for it.
  */
 static MP3_NOINLINE int32 dequantize_any(int32 x, int32 gain)
@@ -276,7 +276,7 @@ static MP3_NOINLINE int32 dequantize_any(int32 x, int32 gain)
 /*
  * microMP3 CHANGE: dequantize one run of lines that share a gain, in place:
  *
- *     sign(x) * |x|^(4/3) * 2^(gain/4), in Q12
+ *     sign(x) * |x|^(4/3) * 2^(gain/4), in Q24
  *
  * Upstream multiplied every value by its cube root (a call) and by the gain's
  * fraction, three rounded 64-bit products, holding the result in Q12 between
@@ -305,7 +305,7 @@ static MP3_NOINLINE int32 dequantize_any(int32 x, int32 gain)
 static MP3_NOINLINE void dequantize_run(int32 *is, const int32 *end, int32 gain)
 {
     const uint32 *table = pow_4_3_small[gain & 0x3];
-    int32 shift = 1 - (gain >> 2);              /* the table's Q25 to Q12, less the gain */
+    int32 shift = 1 - (gain >> 2);              /* the table's Q25 to Q24, less the gain */
     uint32 table_values = SMALL_VALUES;
 
     uint32 round;

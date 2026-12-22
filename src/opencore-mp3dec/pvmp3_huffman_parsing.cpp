@@ -22,20 +22,14 @@
    PacketVideo Corp.
    MP3 Decoder Library
 
-   Filename: pvmp3_huffman_decoding.cpp
+   Filename: pvmp3_huffman_parsing.cpp
 
- Funtions:
-    pvmp3_huffman_quad_decoding
-    pvmp3_huffman_pair_decoding
-    pvmp3_huffman_pair_decoding_linbits
+ Functions:
+    huffman_decode_pairs
+    huffman_decode_quads
+    pvmp3_huffman_parsing
 
      Date: 09/21/2007
-
-------------------------------------------------------------------------------
- REVISION HISTORY
-
-
- Description:
 
 ------------------------------------------------------------------------------
  INPUT AND OUTPUT DEFINITIONS
@@ -56,12 +50,8 @@
 ------------------------------------------------------------------------------
  FUNCTION DESCRIPTION
 
-   These functions are used to decode huffman codewords from the input
-   bitstream using combined binary search and look-up table approach.
-
-------------------------------------------------------------------------------
- REQUIREMENTS
-
+   These functions decode the Huffman codewords of one granule and channel with
+   the multi-level lookup tables described in pvmp3_tables.cpp.
 
 ------------------------------------------------------------------------------
  REFERENCES

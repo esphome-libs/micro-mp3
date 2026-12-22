@@ -23,8 +23,9 @@ steps (32 samples per channel each):
    Each step's DCT runs in place on its own 32 entries of `circ_buffer`, and the
    window reads only that step and older ones, so output can stop after any
    step and resume at the next with nothing saved but the step index. The
-   steps function runs one step per iteration (upstream ran two). Its cursor runs one 32-entry block above the step it
-   synthesizes, so an 18-step granule's loop ends at `&circ_buffer[0]`;
+   steps function runs one step per iteration (upstream ran two). Its cursor
+   runs one 32-entry block above the step it synthesizes, so an 18-step
+   granule's loop ends at `&circ_buffer[0]`;
    upstream's cursor ended at `&circ_buffer[-32]`, a pointer before the array
    (undefined behavior even though it was never dereferenced).
 2. `pvmp3_framedecoder()` decodes the frame up to the synthesis filterbank and
@@ -200,7 +201,9 @@ same for any input, valid or not.
 2. The reader keeps two 32-bit words of the main-data ring and a bit position
    in local variables. One 32-bit window serves a codeword and its signs, or the
    linbits and signs of a pair. Upstream loaded two to four bytes and updated
-   `usedBits` in memory for every codeword and every sign.
+   `usedBits` in memory for every codeword and every sign. On Xtensa the byte
+   swap and the two-word shift are a few inline instructions that GCC does not
+   emit by itself; every other target uses the equivalent C beside them.
 3. In the big-values loop one test catches every rare case (a codeword longer
    than the first level, a value with linbits). The rest is straight-line code.
 4. The table parameters are a constant array instead of `ht[]` in
@@ -310,7 +313,8 @@ place and stored the unwindowed overlap before loading it back.
 ### `pvmp3_dct_6.cpp`
 
 Uses the Q32 helper with Q31 coefficients instead of the Q30 one, like
-`pvmp3_dct_9.cpp`: every coefficient is below 1.
+`pvmp3_dct_9.cpp`: every coefficient is below 1. The Q32 helper truncates where
+the Q30 one rounds, so the lowest bit of a result can differ.
 
 ### `pvmp3_dct_16.cpp` / `.h`, `pvmp3_poly_phase_synthesis.cpp`
 
@@ -413,7 +417,9 @@ Upstream's starting value left the whole decoder's output 1/16 LSB low on
 average. That is far too small to hear, but against the ISO references, which
 are also rounded to 16 bits, it moved enough samples across a rounding step to
 cost 4.4 dB on the median vector (0.5 dB on full-scale noise, up to 8.2 dB):
-Layer III conformance PSNR rose from 101.4-102.2 dB to 104.3-108.2 dB, and every vector's peak error is now 1 LSB. Measured inside the
+with this change alone, Layer III conformance PSNR rose from 101.4-102.2 dB to
+104.3-108.2 dB and every vector's peak error fell to 1 LSB (see
+`tests/conformance/README.md` for current figures). Measured inside the
 window against the exact 64-bit sums, the bias was the same on every signal
 tried (music at three bitrates, full-scale and -40 dB noise, a sweep, a chord,
 1 kHz at -60 and -90 dB, clicks, a fade, silence), and against ffmpeg's float

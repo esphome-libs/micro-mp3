@@ -35,8 +35,9 @@ endfunction()
 # straight-line arithmetic that need more registers than Xtensa has. GCC's
 # scheduling pass before register allocation lengthens the values' lifetimes
 # there and causes spills, so these files are built without it; the pass after
-# allocation still schedules them. The MPEG-2 stereo code is large and seldom
-# hot, so it is built for size.
+# allocation still schedules them. pvmp3_mdct_18.cpp is left out on purpose: it
+# spills less without that pass, but runs slower. The MPEG-2 stereo code is large
+# and seldom hot, so it is built for size.
 #
 # set_source_files_properties needs TARGET_DIRECTORY so the property lands in the
 # scope where TARGET was defined: under ESP-IDF the component library is created

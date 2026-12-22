@@ -134,8 +134,8 @@ cmake --build build -j"$JOBS" >/dev/null
 #   - a peak bound: max |diff| <= 2^-14 of full scale = 2 LSB at 16-bit. Enforced
 #     via --max-diff so a vector must satisfy BOTH bounds to pass.
 # OpenCore is fixed-point yet meets both: standard Layer III vectors land at
-# ~104-108 dB (M2L3_noise, full-scale noise, at 99.6), Layer I and II vectors
-# at ~105.4-112.4 dB, all with max_diff 1.
+# ~105-108 dB and Layer I and II vectors at ~105-111 dB, all with max_diff 1
+# except l3-test45 at 2.
 MIN_PSNR="${MIN_PSNR:-96}"
 MAX_DIFF="${MAX_DIFF:-2}"
 

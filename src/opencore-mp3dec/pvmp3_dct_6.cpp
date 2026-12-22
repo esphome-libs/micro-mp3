@@ -82,8 +82,8 @@ Returns
 /* microMP3: every dct_6 coefficient has magnitude < 1, so each is stored in Q31
  * and multiplied with the Q32 helper (fxp_mul32_Q32, the high word of the 64-bit
  * product) on data pre-shifted << 1, in place of the Q30 helper. ((a << 1) * cQ31)
- * >> 32 equals fxp_mul32_Q30(a, cQ30) in scale, so the result is unchanged. This
- * matches the sibling DCT pvmp3_dct_9.cpp, which already uses this form. The
+ * >> 32 has the scale of fxp_mul32_Q30(a, cQ30) but truncates where that rounds,
+ * so the lowest bit can differ. This matches the sibling DCT pvmp3_dct_9.cpp, which already uses this form. The
  * constant is built in double to avoid a float-to-int conversion warning; the
  * +/-0.5 rounds it to nearest. See CHANGES.md. */
 #define Qfmt31(a)    (Int32)((double)(a)*0x7FFFFFFF + ((a)>=0?0.5:-0.5))
