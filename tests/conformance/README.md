@@ -148,10 +148,11 @@ a time, each byte-identical to the unpolled decode fed the same chunks. Every
 decode drains the last frame's pending output with a null input.
 
 With `MICRO_MP3_LAYER12=OFF` in the environment it builds without Layer I and
-II decoding (into `build-partial-l3only/`), the library's default
-configuration, and expects every Layer I and II vector to give no audio. The
-smaller input buffer of that build changes how free-format frames are
-measured, which `l3-nonstandard-big-iscf` exercises.
+II decoding (into `build-partial-l3only/`) and expects every Layer I and II
+vector to give no audio. The smaller input buffer of that build changes how
+free-format frames are measured, which `l3-nonstandard-big-iscf` exercises.
+`MICRO_MP3_FREE_FORMAT=OFF` does the same for free format (`-nofree`); both off
+is the library's default configuration.
 
 ```text
 VECTOR                                       RESULT
@@ -189,8 +190,8 @@ of the gate.
 ## CI
 
 The `conformance` job in `.github/workflows/ci.yml` runs the gate on every push,
-and the `conformance-partial` job runs the partial-output check, with and
-without Layer I and II decoding.
+and the `conformance-partial` job runs the partial-output check with all
+optional decoding, without Layer I and II, and in the default configuration.
 It caches the ~3 MB vector set keyed on the pinned `MINIMP3_REF` commit (read
 from the script so the key cannot drift from what gets checked out), so only a
 ref bump re-fetches.

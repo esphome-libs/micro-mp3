@@ -71,6 +71,9 @@ else()
     # Kconfig, CONFIG_MICRO_MP3_LAYER12). Off by default, as there.
     option(MICRO_MP3_LAYER12 "Decode MPEG Layer I and II" OFF)
 
+    # Optional free-format decoding (CONFIG_MICRO_MP3_FREE_FORMAT in Kconfig)
+    option(MICRO_MP3_FREE_FORMAT "Decode free-format streams" OFF)
+
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/host.cmake)
 
     # Get sources

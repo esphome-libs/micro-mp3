@@ -115,11 +115,13 @@ static const Fixture FIXTURES[] = {
     {"sine_mono_24000_8kbps.mp3", 24000, 1, micro_mp3::MP3_MPEG2, 0, 36000, true, 3},
     {"sine_stereo_44100_vbr.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 0, 88200, true, 3},
     {"sine_stereo_44100_noxing.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 0, false, 3},
+#ifdef MICRO_MP3_FREE_FORMAT
     // Free format (lame --freeformat): the bitrate comes from the frame length
     {"sine_stereo_44100_free.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 150, 88200, true, 3},
     {"sine_mono_22050_free.mp3", 22050, 1, micro_mp3::MP3_MPEG2, 40, 0, false, 3},
     // Below the lowest bitrate in the MPEG1 Layer III table (32 kbps)
     {"sine_mono_44100_free16.mp3", 44100, 1, micro_mp3::MP3_MPEG1, 16, 0, false, 3},
+#endif
 #ifdef MICRO_MP3_LAYER12
     // Layer II: MPEG1 stereo, and MPEG2 LSF mono (ffmpeg writes no CRC)
     {"sine_stereo_44100_l2.mp2", 44100, 2, micro_mp3::MP3_MPEG1, 192, 0, false, 2},
@@ -718,9 +720,11 @@ static bool test_decode_accuracy() {
         {"sine_mono_44100.mp3", 44100, 1, {600.0, 0.0}},
         {"sine_stereo_22050.mp3", 22050, 2, {400.0, 1500.0}},
         {"sine_mono_24000_8kbps.mp3", 24000, 1, {440.0, 0.0}},
+#ifdef MICRO_MP3_FREE_FORMAT
         {"sine_stereo_44100_free.mp3", 44100, 2, {500.0, 1700.0}},
         {"sine_mono_22050_free.mp3", 22050, 1, {440.0, 0.0}},
         {"sine_mono_44100_free16.mp3", 44100, 1, {600.0, 0.0}},
+#endif
 #ifdef MICRO_MP3_LAYER12
         {"sine_stereo_44100_l2.mp2", 44100, 2, {500.0, 1700.0}},
         {"sine_mono_24000_l2.mp2", 24000, 1, {440.0, 0.0}},
@@ -1490,6 +1494,7 @@ static std::vector<size_t> frame_starts(const std::vector<uint8_t>& mp3) {
     return starts;
 }
 
+#ifdef MICRO_MP3_FREE_FORMAT
 // Free-format streams (bitrate index 0): each frame's length is measured from
 // the next header, once per stream, and the stream decodes like any other
 static bool test_free_format() {
@@ -1528,16 +1533,18 @@ static bool test_free_format() {
         }
     }
 
-    // Short free-format inputs: one frame has no next header to measure by
-    // and gives no audio; two frames and more decode whole
+    // Short free-format inputs: one frame has no next header to measure by,
+    // and two show the length only once, which proves too little (a caller
+    // polling between small pieces finds many a junk pair of header-like
+    // patterns ending at the buffered end). Three frames and more decode whole.
     for (size_t frames = 1; frames <= 3; frames++) {
         const std::vector<uint8_t> part(
             free_copy.begin(), free_copy.begin() + static_cast<std::ptrdiff_t>(starts[frames]));
         for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
             const FormatEvents ev = decode_format_events(part.data(), part.size(), chunk);
             CHECK(!ev.errored);
-            CHECK_EQ(ev.ready_events, frames > 1 ? 1 : 0);
-            CHECK_EQ(ev.samples, frames > 1 ? frames * 1152 : 0);
+            CHECK_EQ(ev.ready_events, frames > 2 ? 1 : 0);
+            CHECK_EQ(ev.samples, frames > 2 ? frames * 1152 : 0);
         }
     }
 
@@ -1763,7 +1770,7 @@ static bool test_free_format() {
     // 79 bytes): equal spacings line up by chance now and then, but never for
     // a whole run of frames, so nothing is taken for a stream, whatever the
     // noise. (A caller polling between 1-byte pieces gets junk from such
-    // noise, as from random bytes: a call with no input takes two frames
+    // noise, as from random bytes: a call with no input takes three frames
     // ending at the buffered end, as it takes a lone standard frame.)
     for (uint32_t seed : {0x9E3779B9u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u}) {
         std::vector<uint8_t> noise(256 * 1024);
@@ -1791,6 +1798,68 @@ static bool test_free_format() {
     }
     return true;
 }
+
+#else
+
+// Without MICRO_MP3_FREE_FORMAT, free-format frames are not recognized: such a
+// stream decodes to nothing (no stream is found), and header-like patterns of
+// it around and inside a standard stream change nothing. Junk that looks like
+// a free-format header is skipped at once, as any other junk, and so does not
+// delay the first audio.
+static bool test_free_format_disabled() {
+    for (const char* name :
+         {"sine_stereo_44100_free.mp3", "sine_mono_22050_free.mp3", "sine_mono_44100_free16.mp3"}) {
+        const std::vector<uint8_t> file = read_file(name);
+        CHECK(!file.empty());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            const FormatEvents ev = decode_format_events(file.data(), file.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.ready_events, 0);
+            CHECK_EQ(ev.samples, 0);
+        }
+    }
+
+    const std::vector<uint8_t> noxing = read_file("sine_stereo_44100_noxing.mp3");
+    CHECK(!noxing.empty());
+    const DecodeOutput ref = reference_decode("sine_stereo_44100_noxing.mp3");
+    CHECK(!ref.errored);
+    const std::vector<uint8_t> free_copy = make_free_format_copy(noxing);
+
+    // A standard stream, then a free-format one of the same format
+    std::vector<uint8_t> joined = noxing;
+    joined.insert(joined.end(), free_copy.begin(), free_copy.end());
+    for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+        Mp3Decoder dec;
+        const DecodeOutput out = decode_stream(dec, joined.data(), joined.size(), chunk);
+        CHECK(!out.errored);
+        CHECK(outputs_equal(out, ref));
+    }
+
+    // A free-format header pattern right before a standard stream: the stream
+    // is reported once its first frame and the 4 bytes after it are there
+    const std::vector<size_t> starts = frame_starts(noxing);
+    CHECK(starts.size() > 2);
+    std::vector<uint8_t> prefixed = {0xFF, 0xFB, 0x00, 0x44, 0x12, 0x34, 0x56};
+    const size_t junk = prefixed.size();
+    prefixed.insert(prefixed.end(), noxing.begin(), noxing.end());
+    Mp3Decoder dec;
+    std::vector<uint8_t> pcm(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES);
+    size_t fed = 0;
+    bool ready = false;
+    while (!ready && fed < prefixed.size()) {
+        size_t consumed = 0;
+        size_t samples = 0;
+        const Mp3Result result =
+            dec.decode(prefixed.data() + fed, 1, pcm.data(), pcm.size(), consumed, samples);
+        CHECK(result >= 0);
+        ready = (result == micro_mp3::MP3_STREAM_INFO_READY);
+        fed += consumed;
+    }
+    CHECK(ready);
+    CHECK(fed <= junk + starts[1] + 4);
+    return true;
+}
+#endif
 
 // Starting to decode at any point of a stream, as when joining a radio stream,
 // must report the stream's real format and never change it, before or after
@@ -2333,6 +2402,7 @@ static bool test_layer2_synthetic() {
     return true;
 }
 
+#ifdef MICRO_MP3_FREE_FORMAT
 // Length of the Layer II frame at `data` (MPEG1 or MPEG2), or 0 if it is not one
 static size_t layer2_frame_length_at(const uint8_t* data, size_t len) {
     if (len < 4 || data[0] != 0xFF || (data[1] & 0xF6) != 0xF4) {
@@ -2416,6 +2486,7 @@ static bool test_layer12_free_format() {
     }
     return true;
 }
+#endif
 
 // Illegal grouped codewords (above n^3 - 1) have their out-of-range third code
 // clamped to the quantizer's top level, so even a stream built to drive the
@@ -3483,7 +3554,11 @@ static const TestCase TESTS[] = {
     {"sideinfo_overread_guard", test_sideinfo_overread_guard},
     {"leading_garbage_resync", test_leading_garbage_resync},
     {"format_confirmation", test_format_confirmation},
+#ifdef MICRO_MP3_FREE_FORMAT
     {"free_format", test_free_format},
+#else
+    {"free_format_disabled", test_free_format_disabled},
+#endif
     {"random_cut_points", test_random_cut_points},
     {"id3v2_skip", test_id3v2_skip},
     {"trailing_tags", test_trailing_tags},
@@ -3500,7 +3575,9 @@ static const TestCase TESTS[] = {
     {"layer2_extreme_codes", test_layer2_extreme_codes},
     {"layer12_confirmation", test_layer12_confirmation},
     {"layer12_input_edges", test_layer12_input_edges},
+#ifdef MICRO_MP3_FREE_FORMAT
     {"layer12_free_format", test_layer12_free_format},
+#endif
 #else
     {"layer12_disabled", test_layer12_disabled},
 #endif

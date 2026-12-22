@@ -10,10 +10,10 @@
 # With --partial, runs the partial-output check instead of the accuracy gate:
 # each vector is decoded with output buffers smaller than an MP3 frame, under
 # AddressSanitizer and UndefinedBehaviorSanitizer, and must match the
-# whole-frame decode byte for byte (see partial.cpp). MICRO_MP3_LAYER12=OFF in
-# the environment builds that check without Layer I and II decoding (the
-# library's default configuration), where every Layer I and II vector must be
-# rejected.
+# whole-frame decode byte for byte (see partial.cpp). MICRO_MP3_LAYER12=OFF
+# and MICRO_MP3_FREE_FORMAT=OFF in the environment build that check without
+# Layer I and II or free-format decoding (both off is the library's default
+# configuration), where every such vector must be rejected.
 set -euo pipefail
 
 MODE="gate"
@@ -56,10 +56,12 @@ JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 # --- partial-output check --------------------------------------------------------
 if [ "$MODE" = "partial" ]; then
     LAYER12="${MICRO_MP3_LAYER12:-ON}"
+    FREE_FORMAT="${MICRO_MP3_FREE_FORMAT:-ON}"
     PARTIAL_BUILD="build-partial"
-    [ "$LAYER12" = "ON" ] || PARTIAL_BUILD="build-partial-l3only"
+    [ "$LAYER12" = "ON" ] || PARTIAL_BUILD="$PARTIAL_BUILD-l3only"
+    [ "$FREE_FORMAT" = "ON" ] || PARTIAL_BUILD="$PARTIAL_BUILD-nofree"
     cmake -B "$PARTIAL_BUILD" -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON \
-        -DMICRO_MP3_LAYER12="$LAYER12" >/dev/null
+        -DMICRO_MP3_LAYER12="$LAYER12" -DMICRO_MP3_FREE_FORMAT="$FREE_FORMAT" >/dev/null
     cmake --build "$PARTIAL_BUILD" -j"$JOBS" >/dev/null
 
     # A hung decode fails the vector instead of stalling the run
@@ -83,6 +85,10 @@ if [ "$MODE" = "partial" ]; then
     if [ "$LAYER12" != "ON" ]; then
         # Without Layer I and II decoding their vectors give no audio
         EXPECT_EMPTY_RE="$EXPECT_EMPTY_RE|^l1-|^l2-|^ILL2_|^ILL4_"
+    fi
+    if [ "$FREE_FORMAT" != "ON" ]; then
+        # Nor do the free-format ones without free-format decoding
+        EXPECT_EMPTY_RE="$EXPECT_EMPTY_RE|fl1_fl2_ff|free_format|he_free"
     fi
     fail=0
     passed=0

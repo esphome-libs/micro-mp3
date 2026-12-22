@@ -196,7 +196,7 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
      * any other: the length takes the place of the one the bitrate table would
      * give (pvmp3_get_main_data_size(), pvmp3_layer12_frame_length()).
      */
-    if (info->bitrate_index == 0)
+    if (IS_FREE_FORMAT(info))
     {
         /*
          * The length is bounded as a table bitrate's always is. A Layer III
@@ -696,11 +696,13 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
      * microMP3 CHANGE: a free-format frame's bitrate comes from its length
      * (the bitrate table has no entry for bitrate index 0).
      */
-    if (info->bitrate_index == 0)
+#ifdef MICRO_MP3_FREE_FORMAT
+    if (IS_FREE_FORMAT(info))
     {
         pExt->bitRate = pvmp3_free_format_bitrate(info);
     }
     else
+#endif
     {
 #ifdef MICRO_MP3_LAYER12
         pExt->bitRate = (info->layer_description == 3) ?

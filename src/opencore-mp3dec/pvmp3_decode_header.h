@@ -90,6 +90,7 @@ extern "C"
     mp3Header  *info,
     uint32 *crc);
 
+#ifdef MICRO_MP3_FREE_FORMAT
     /*
      * microMP3 ADDITION: bitrate in kbps, rounded to the nearest, of a
      * free-format frame (bitrate_index 0), from its length
@@ -97,6 +98,7 @@ extern "C"
      * unknown.
      */
     int32 pvmp3_free_format_bitrate(const mp3Header *info);
+#endif
 
 #ifdef __cplusplus
 }

@@ -126,7 +126,7 @@ int32 pvmp3_get_main_data_size(mp3Header *info,
      * (info->free_frame_length); take the padding byte off here, as it is
      * added back below.
      */
-    if (info->bitrate_index == 0)
+    if (IS_FREE_FORMAT(info))
     {
         numBytes = info->free_frame_length - (info->padding ? 1 : 0);
     }

@@ -120,7 +120,7 @@ static constexpr size_t MP3_MIN_OUTPUT_BUFFER_BYTES =
 ///   MPEG2.5:  72 * 160kbps /  8kHz  + 1 = 1441  ( 8kHz is the lowest MPEG2.5 rate)
 /// With Layer I and II decoding built in (MICRO_MP3_LAYER12), Layer II peaks
 /// higher: MPEG1 144 * 384kbps / 32kHz + 1 = 1729.
-/// Free-format frames (bitrate index 0) fit too: measuring their length
+/// Free-format frames (MICRO_MP3_FREE_FORMAT) fit too: measuring their length
 /// takes two of them in this buffer, so they are accepted up to
 /// (MP3_INPUT_BUFFER_SIZE - 4) / 2 bytes, 766 or with Layers I and II 894.
 #ifdef MICRO_MP3_LAYER12
@@ -142,7 +142,7 @@ struct Mp3FrameInfo {
     Mp3Version version;     // MPEG version
     uint8_t layer;          // MPEG audio layer: 1, 2, or 3
     uint8_t padding;        // Padding slot bytes in frame_length: 0, 1, or 4 (Layer I)
-    bool free_format;       // Free-format header (bitrate index 0): it gives no length
+    bool free_format;       // Free-format header: it gives no length (MICRO_MP3_FREE_FORMAT only)
 };
 
 /**
@@ -156,7 +156,8 @@ struct Mp3FrameInfo {
  * - MPEG1, MPEG2, and MPEG2.5 Layer III; MPEG1 and MPEG2 Layers I and II when
  *   built with MICRO_MP3_LAYER12 (Kconfig CONFIG_MICRO_MP3_LAYER12)
  * - Free-format streams (bitrate index 0), with frames up to half the input
- *   buffer and bitrates up to the layer's highest standard one
+ *   buffer and bitrates up to the layer's highest standard one, when built
+ *   with MICRO_MP3_FREE_FORMAT (Kconfig CONFIG_MICRO_MP3_FREE_FORMAT)
  * - Gapless trimming (Xing/Info/LAME encoder delay and end padding)
  * - Metadata tag skipping: ID3v2 (leading or between chained tracks),
  *   plus trailing ID3v1 "TAG" and APE "APETAGEX" tags
@@ -598,9 +599,9 @@ private:
     ///
     /// Junk repeats a header-like pattern now and then, so the frames after a
     /// candidate must end on such headers too, as many as fit the input
-    /// buffer, up to 8. The run may end early: at a tag or the end of the
-    /// input (a call with no input) after any frames; for lack of room after
-    /// two; after two at a header of another format or bitrate that its own
+    /// buffer, up to 8. The run may end early: at a tag after any
+    /// frames; for lack of room, or at the end of the input (a call with no
+    /// input), after two; after two at a header of another format or bitrate that its own
     /// next header bears out (new_stream_follows()); at bytes that start no
     /// new stream (damage) after four, if no header-like pattern came before.
     /// Once a header-like pattern was rejected, which marks junk, a candidate

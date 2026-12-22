@@ -1,4 +1,3 @@
 build/
 vectors/
-build-partial/
-build-partial-l3only/
+build-partial*/

@@ -192,6 +192,17 @@ extern "C"
         int32 free_frame_length;
     } mp3Header;
 
+    /*
+     * microMP3 ADDITION: whether a header is free format. Always false in a
+     * build without MICRO_MP3_FREE_FORMAT, where pvmp3_decode_header() rejects
+     * such a header as upstream does; the free-format code then folds away.
+     */
+#ifdef MICRO_MP3_FREE_FORMAT
+#define IS_FREE_FORMAT(info)   ((info)->bitrate_index == 0)
+#else
+#define IS_FREE_FORMAT(info)   (false)
+#endif
+
 
     /* Layer III side information. */
 

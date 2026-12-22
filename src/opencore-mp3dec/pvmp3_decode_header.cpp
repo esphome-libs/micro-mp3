@@ -198,13 +198,14 @@ ERROR_CODE pvmp3_decode_header(tmp3Bits  *inputStream,
      * reached via pvmp3_get_main_data_size on an adversarial stream.
      * Found by UBSan fuzzing.
      *
-     * microMP3 CHANGE: free format (bitrate_index 0) is no longer rejected
-     * here. Its frame length comes from the caller instead
+     * microMP3 CHANGE: with MICRO_MP3_FREE_FORMAT, free format (bitrate_index
+     * 0) is not rejected here. Its frame length comes from the caller instead
      * (tPVMP3DecoderExternal.freeFormatFrameLength), and pvmp3_framedecoder()
      * rejects a free-format frame the caller gave no length for.
      */
     info->free_frame_length = 0;
-    if (info->bitrate_index == 15 || info->sampling_frequency == 3)
+    if ((!info->bitrate_index && !IS_FREE_FORMAT(info)) || info->bitrate_index == 15 ||
+            info->sampling_frequency == 3)
     {
         err = UNSUPPORTED_FREE_BITRATE;
     }
@@ -213,6 +214,7 @@ ERROR_CODE pvmp3_decode_header(tmp3Bits  *inputStream,
 }
 
 
+#ifdef MICRO_MP3_FREE_FORMAT
 /*
  * microMP3 ADDITION: a frame holds samples_per_frame / 8 bytes per (bit/s per
  * Hz) of bitrate: 1152 / 8 = 144 for Layer II and MPEG-1 Layer III, 72 for
@@ -248,3 +250,4 @@ int32 pvmp3_free_format_bitrate(const mp3Header *info)
     int32 den = bytes_per_kbps_khz * 1000;
     return (bytes * mp3_s_freq[info->version_x][info->sampling_frequency] + (den >> 1)) / den;
 }
+#endif

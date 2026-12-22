@@ -86,8 +86,11 @@ show no such gain.
 
 Upstream rejects free format (bitrate index 0) in `pvmp3_decode_header()` with
 `UNSUPPORTED_FREE_BITRATE`: the header gives no bitrate, so no frame length.
-The fork decodes it when the caller supplies the length, which the wrapper
-measures from the header after the frame:
+A build with `MICRO_MP3_FREE_FORMAT` (off by default) decodes it when the
+caller supplies the length, which the wrapper measures from the header after
+the frame. Without it, `IS_FREE_FORMAT()` in `pvmp3_dec_defs.h` is always false,
+`pvmp3_decode_header()` rejects free format as upstream does, and the rest of
+this section's code folds away:
 
 - `tPVMP3DecoderExternal` has a new input, `freeFormatFrameLength`: the
   length in bytes, padding included, of a free-format frame at the start of
@@ -510,7 +513,7 @@ Upstream decodes Layer III only and rejects every other layer with
 compiles to nothing and `pvmp3_framedecoder()` rejects any layer but III right
 after the header, as upstream did. MPEG 2.5 defines Layer III only, so its Layer I
 and II headers stay unsupported, as does the reserved layer. Free format
-(bitrate index 0) is decoded as in Layer III (see the free format entry).
+(bitrate index 0) is handled as in Layer III (see the free format entry).
 
 Neither layer has Huffman coding, a bit reservoir or an MDCT: decoding is bit
 allocation, scalefactors and requantization, then the same polyphase synthesis

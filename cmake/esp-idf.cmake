@@ -127,6 +127,13 @@ function(mp3_configure_esp_idf COMPONENT_LIB COMPONENT_DIR)
         message(STATUS "micro-mp3: Layer I and II decoding enabled")
     endif()
 
+    # Optional free-format decoding via Kconfig. PUBLIC so that consumers can
+    # tell.
+    if(CONFIG_MICRO_MP3_FREE_FORMAT)
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC MICRO_MP3_FREE_FORMAT)
+        message(STATUS "micro-mp3: Free-format decoding enabled")
+    endif()
+
     # Suppress warnings for old OpenCore C++ code
     target_compile_options(${COMPONENT_LIB} PRIVATE
         -Wno-unused-variable

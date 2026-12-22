@@ -247,8 +247,13 @@ static int32 l2_select_table(const mp3Header *info, int32 num_channels)
      * The table follows the bitrate per channel. A free-format frame's bitrate
      * is not in the bitrate table; it comes from the frame's length.
      */
-    int32 rate = (info->bitrate_index == 0) ? pvmp3_free_format_bitrate(info) :
-                 l12_bitrate[1][0][info->bitrate_index];
+    int32 rate = l12_bitrate[1][0][info->bitrate_index];
+#ifdef MICRO_MP3_FREE_FORMAT
+    if (IS_FREE_FORMAT(info))
+    {
+        rate = pvmp3_free_format_bitrate(info);
+    }
+#endif
     if (num_channels == 2)
     {
         rate >>= 1;
@@ -568,7 +573,7 @@ int32 pvmp3_layer12_bitrate(int32 layer, int32 version_x, int32 bitrate_index)
 int32 pvmp3_layer12_frame_length(const mp3Header *info)
 {
     /* microMP3: a free-format frame's length came from the caller */
-    if (info->bitrate_index == 0)
+    if (IS_FREE_FORMAT(info))
     {
         return (info->free_frame_length > 0) ? info->free_frame_length : 0;
     }
