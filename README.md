@@ -246,7 +246,7 @@ Decoding 48 kHz stereo MP3, single stream (128 kbps clip):
 | Chip | Clock | Wall-clock (30s audio) | Per-task RTF | Throughput |
 | ---- | ----- | ---------------------- | ------------ | ---------- |
 | ESP32 (PSRAM) | 240 MHz | 4.9s | 0.162 | 6.2x real-time |
-| ESP32 (no PSRAM) | 240 MHz | 2.0s | 0.068 | 14.7x real-time |
+| ESP32 (no PSRAM) | 240 MHz | 2.1s | 0.069 | 14.5x real-time |
 | ESP32-S3 | 240 MHz | 1.7s | 0.056 | 17.9x real-time |
 | ESP32-P4 | 360 MHz | 1.3s | 0.042 | 23.7x real-time |
 
@@ -260,7 +260,7 @@ The dual-core ESP32-S3 also scales across concurrent streams, each decoder insta
 | ---------------- | ---------------------- | ------------ | ---------- |
 | 1 | 1.7s | 0.056 | 17.9x real-time |
 | 2 (one per core) | 1.9s | 0.062 | 16.2x real-time each |
-| 3 | 3.8s | 0.128 | 7.8x real-time |
+| 3 | 3.9s | 0.128 | 7.8x real-time |
 | 4 | 4.9s | 0.162 | 6.2x real-time |
 
 Each stream decodes on a single thread. Running a second stream on the other core barely raises wall-clock time (1.9s against 1.7s) while nearly doubling combined throughput, but the two cores share one PSRAM bus, so adding a third and fourth task slows every task under contention. See [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md) for per-frame timing statistics across all three bitrates, the test clip details, and instructions for running your own benchmark.

@@ -132,7 +132,7 @@ The benchmark shows how performance scales with concurrent tasks. Each stream de
 | ----- | ---------- | ------------ | ----- |
 | 1 | 1.7s | 0.056 (17.9x) | Single task on one core |
 | 2 | 1.9s | 0.062 (16.2x) | One task per core |
-| 3 | 3.8s | ~0.128 (7.8x) | Core 0 has 2 tasks, core 1 has 1 |
+| 3 | 3.9s | ~0.128 (7.8x) | Core 0 has 2 tasks, core 1 has 1 |
 | 4 | 4.9s | ~0.162 (6.2x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
@@ -141,7 +141,7 @@ The benchmark shows how performance scales with concurrent tasks. Each stream de
 | ----- | ---------- | ------------ | ----- |
 | 1 | 2.0s | 0.066 (15.1x) | Single task on one core |
 | 2 | 2.2s | 0.074 (13.5x) | One task per core |
-| 3 | 4.6s | ~0.154 (6.5x) | Core 0 has 2 tasks, core 1 has 1 |
+| 3 | 4.7s | ~0.155 (6.5x) | Core 0 has 2 tasks, core 1 has 1 |
 | 4 | 5.8s | ~0.192 (5.2x) | Two tasks per core |
 
 With 2 tasks (one per core), combined throughput nearly doubles while wall-clock time only grows ~7-12%. The 3- and 4-task cases are slower per task because tasks share a core: the contention shows up as large standard deviations and high max frame times. Higher bitrates cost more per frame, with 320kbps running roughly 45% slower per frame than 64kbps.
@@ -162,9 +162,9 @@ With 2 tasks (one per core), combined throughput nearly doubles while wall-clock
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
 | 1 | 1.3s | 0.042 (23.7x) | Single task on one core |
-| 2 | 1.3s | 0.043 (23.5x) | One task per core, ~47x combined |
+| 2 | 1.3s | 0.043 (23.4x) | One task per core, ~47x combined |
 | 3 | 2.6s | ~0.085 (11.7x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 2.8s | ~0.092 (10.9x) | Two tasks per core |
+| 4 | 2.7s | ~0.091 (11.0x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
@@ -173,7 +173,7 @@ With 2 tasks (one per core), combined throughput nearly doubles while wall-clock
 | 1 | 1.5s | 0.051 (19.4x) | Single task on one core |
 | 2 | 1.6s | 0.052 (19.3x) | One task per core, ~39x combined |
 | 3 | 3.1s | ~0.104 (9.6x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 3.6s | ~0.121 (8.3x) | Two tasks per core |
+| 4 | 3.7s | ~0.123 (8.2x) | Two tasks per core |
 
 The P4 decodes about 1.3x faster per stream than the S3 and scales nearly linearly to two tasks (one per core), where the second stream barely moves wall-clock time, before bus contention shows up at three and four.
 
@@ -189,7 +189,7 @@ This chip is older than revision 3, so ESP-IDF's PSRAM cache workaround is on, a
 | ----- | ---------- | ------------ | ----- |
 | 1 | 4.2s | 0.139 (7.2x) | Single task on one core |
 | 2 | 8.9s | ~0.298 (3.4x) | One task per core |
-| 3 | 15.0s | ~0.499 (2.0x) | Core 0 has 2 tasks, core 1 has 1 |
+| 3 | 15.0s | ~0.501 (2.0x) | Core 0 has 2 tasks, core 1 has 1 |
 | 4 | 20.3s | ~0.677 (1.5x) | Two tasks per core |
 
 **MP3 128kbps (48kHz stereo)**:
@@ -198,17 +198,17 @@ This chip is older than revision 3, so ESP-IDF's PSRAM cache workaround is on, a
 | ----- | ---------- | ------------ | ----- |
 | 1 | 4.9s | 0.162 (6.2x) | Single task on one core |
 | 2 | 10.3s | ~0.342 (2.9x) | One task per core |
-| 3 | 17.1s | ~0.569 (1.8x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 22.5s | ~0.749 (1.3x) | Two tasks per core |
+| 3 | 17.1s | ~0.570 (1.8x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 22.4s | ~0.744 (1.3x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 5.5s | 0.184 (5.4x) | Single task on one core |
+| 1 | 5.5s | 0.185 (5.4x) | Single task on one core |
 | 2 | 11.6s | ~0.385 (2.6x) | One task per core |
 | 3 | 18.4s | ~0.613 (1.6x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 25.2s | ~0.838 (1.2x) | Two tasks per core |
+| 4 | 25.2s | ~0.840 (1.2x) | Two tasks per core |
 
 A single MP3 stream decodes 5.4x to 7.2x faster than real-time on the ESP32 with PSRAM, depending on bitrate: its PSRAM is quad rather than octal, and one small cache per core serves both code from flash and data in PSRAM. Per-task time roughly doubles with two concurrent streams under PSRAM bus contention. Four streams still decode in real time at all three bitrates.
 
@@ -232,28 +232,28 @@ idf.py -B build/esp32-nopsram -DSDKCONFIG=build/esp32-nopsram/sdkconfig "-DSDKCO
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 1.6s | 0.055 (18.3x) | Single task on one core |
-| 2 | 1.7s | 0.055 (18.1x) | One task per core, ~36x combined |
+| 1 | 1.7s | 0.055 (18.2x) | Single task on one core |
+| 2 | 1.7s | 0.055 (18.0x) | One task per core, ~36x combined |
 | 3 | 3.3s | ~0.109 (9.2x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 3.3s | ~0.109 (9.2x) | Two tasks per core |
+| 4 | 3.3s | ~0.109 (9.1x) | Two tasks per core |
 
 **MP3 128kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 2.0s | 0.068 (14.7x) | Single task on one core |
-| 2 | 2.1s | 0.069 (14.5x) | One task per core, ~29x combined |
-| 3 | 4.0s | ~0.135 (7.4x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 4.1s | ~0.135 (7.4x) | Two tasks per core |
+| 1 | 2.1s | 0.069 (14.5x) | Single task on one core |
+| 2 | 2.1s | 0.070 (14.4x) | One task per core, ~29x combined |
+| 3 | 4.1s | ~0.136 (7.3x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 4.1s | ~0.137 (7.3x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 2.5s | 0.083 (12.0x) | Single task on one core |
-| 2 | 2.6s | 0.085 (11.8x) | One task per core, ~24x combined |
-| 3 | 5.0s | ~0.165 (6.1x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 5.0s | ~0.166 (6.0x) | Two tasks per core |
+| 1 | 2.5s | 0.084 (11.9x) | Single task on one core |
+| 2 | 2.6s | 0.086 (11.6x) | One task per core, ~23x combined |
+| 3 | 5.0s | ~0.167 (6.0x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 5.0s | ~0.167 (6.0x) | Two tasks per core |
 
 With nothing in PSRAM the ESP32 decodes 2.2x to 2.5x faster than with it, and two streams (one per core) take only 1-2% more wall-clock time than one, since there is no shared PSRAM bus.
 
