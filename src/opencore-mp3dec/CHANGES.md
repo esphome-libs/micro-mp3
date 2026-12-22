@@ -305,16 +305,19 @@ with the first six doubled and some of the signs folded in.
 
 Rewritten with the same algorithm. Every product is now one Q32 product. Upstream
 needed Q27 and Q28 (64-bit) products for the factors above 1; such a factor is
-split into an integer, applied with shifts and adds, and a fraction below 0.5, so
-nothing needs more headroom than its own result. The transform works in a local
-buffer and uses each sum where it is computed; upstream reordered the terms in
-place and stored the unwindowed overlap before loading it back.
+split into an integer, applied with shifts and adds, and a fraction below 0.5,
+which needs no more headroom than its own result. A factor below 1 multiplies the
+doubled input, as upstream did for half of them; for the rest this costs a bit of
+headroom, at levels far above full scale. The transform works in a local buffer
+and uses each sum where it is computed; upstream reordered the terms in place and
+stored the unwindowed overlap before loading it back.
 
 ### `pvmp3_dct_6.cpp`
 
-Uses the Q32 helper with Q31 coefficients instead of the Q30 one, like
-`pvmp3_dct_9.cpp`: every coefficient is below 1. The Q32 helper truncates where
-the Q30 one rounds, so the lowest bit of a result can differ.
+Uses the Q32 helper instead of the Q30 one. A factor above 0.5 in magnitude is
+split into 1 or -1 plus a fraction, as in `pvmp3_mdct_18.cpp`, so the input is not
+doubled and the headroom stays as it was. The Q32 helper truncates where the Q30
+one rounds, so the lowest bits of a result can differ.
 
 ### `pvmp3_dct_16.cpp` / `.h`, `pvmp3_poly_phase_synthesis.cpp`
 
@@ -478,7 +481,7 @@ scalefactor part, from a Q31 mantissa of `2^(-(i % 3)/3)` and a Q32 reciprocal
 of n, and kept as a 31-bit multiplier and a shift. Each sample is then one
 32 x 32 -> 64-bit multiply and a rounding shift into the filterbank's input
 format (1.0 = 2^24). This is a fixed-point approximation, about 1/512 of a PCM
-LSB from exact; the ISO vectors land at 105.4-112.4 dB PSNR with a 1 LSB peak
+LSB from exact; the ISO vectors land at 104.8-111.0 dB PSNR with a 1 LSB peak
 error. Scalefactor index 63, which the standard leaves undefined, extends the
 series (2^-20, silence).
 

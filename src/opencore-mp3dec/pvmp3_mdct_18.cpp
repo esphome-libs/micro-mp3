@@ -96,7 +96,9 @@ Returns
  * microMP3 CHANGE: every product is one fxp_mul32_Q32, a single high-word
  * multiply. Upstream took the factors above 1 in Q27 and Q28 with 64-bit
  * products. A factor c = n + f is split instead, with |f| < 0.5: n * x in shifts
- * and adds, plus f * x. That needs no headroom beyond the product's own.
+ * and adds, plus f * x, which needs no headroom beyond the product's own.
+ * MUL_BELOW_1 doubles x first, so x has to stay below 2^30. Upstream did that for
+ * vec[0..8] only; for the others it costs a bit of headroom, far above full scale.
  */
 #define MUL_BELOW_1(x, c)     fxp_mul32_Q32((x) << 1, Qfmt_31(c))
 #define MUL_BELOW_HALF(x, c)  fxp_mul32_Q32((x), (int32)((c) * 4294967296.0))

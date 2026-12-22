@@ -215,8 +215,9 @@ static inline void pvmp3_merge_in_place_N32(int32 vec[])
 /*
  * microMP3 CHANGE: unrolled, with every product a single high-word multiply.
  * Upstream took the six factors furthest from 1 in Q27 with 64-bit products;
- * those above 1 are split into an integer part, done in shifts and adds, and a
- * fraction, which needs no extra headroom.
+ * those are split into an integer part, done in shifts and adds, and a fraction,
+ * which needs no extra headroom. The other ten double the difference first, as
+ * upstream did.
  */
 #define SPLIT_BUTTERFLY(k, product)         \
     low  = vect[-1-(k)];                    \
@@ -236,7 +237,7 @@ static inline void pvmp3_split(int32 *vect)
     SPLIT_BUTTERFLY(2, (diff << 1) + fxp_mul32_Q32(diff, (int32)(0.05778100995341 * 4294967296.0)));
     SPLIT_BUTTERFLY(3, diff + fxp_mul32_Q32(diff, (int32)(0.48416461631417 * 4294967296.0)));
     SPLIT_BUTTERFLY(4, diff + fxp_mul32_Q32(diff, (int32)(0.16943993343288 * 4294967296.0)));
-    SPLIT_BUTTERFLY(5, fxp_mul32_Q32(diff << 1, Qfmt_31(0.97256823786196F)));
+    SPLIT_BUTTERFLY(5, diff + fxp_mul32_Q32(diff, (int32)(-0.02743176213804 * 4294967296.0)));
     SPLIT_BUTTERFLY(6, fxp_mul32_Q32(diff << 1, Qfmt_31(0.83934964541553F)));
     SPLIT_BUTTERFLY(7, fxp_mul32_Q32(diff << 1, Qfmt_31(0.74453627100230F)));
     SPLIT_BUTTERFLY(8, fxp_mul32_Q32(diff << 1, Qfmt_31(0.67480834145501F)));
