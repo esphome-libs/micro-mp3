@@ -98,6 +98,23 @@
 #define LEVEL_45__dB  0.005524271f
 #define LEVEL_60__dB  0.000976562f
 
+/* Six time slots of one subband, the earliest at the highest address */
+#define EQUALIZER_COPY_6(in, out)   \
+    {                               \
+        int32 temp1 = (in)[0];      \
+        int32 temp2 = (in)[1];      \
+        int32 temp3 = (in)[2];      \
+        int32 temp4 = (in)[3];      \
+        int32 temp5 = (in)[4];      \
+        int32 temp6 = (in)[5];      \
+        (out)[5*32] = temp1;        \
+        (out)[4*32] = temp2;        \
+        (out)[3*32] = temp3;        \
+        (out)[2*32] = temp4;        \
+        (out)[1*32] = temp5;        \
+        (out)[0*32] = temp6;        \
+    }
+
 #define Qmf31( x)    (int32)(x*(float)0x7FFFFFFF)
 
 
@@ -329,38 +346,21 @@ void pvmp3_equalizer(int32 *circ_buffer,
 
     if (equalizerType == flat)
     {
-        for (int32 band = 0; band < FILTERBANK_BANDS; band += 2)
+        /*
+         * microMP3 CHANGE: transpose six time slots at a time, the most whose
+         * destinations (32 words apart) one base register reaches on Xtensa.
+         */
+        for (int32 slot = 0; slot < FILTERBANK_BANDS; slot += 6)
         {
+            int32 *out = &circ_buffer[544 - ((slot + 5)<<5)];
 
-            int32 *pt_work_buff = &work_buff[band];
-            int32 *inData = &circ_buffer[544 - (band<<5)];
-
-            int32 i;
-            for (i = 0; i < SUBBANDS_NUMBER*FILTERBANK_BANDS; i += FILTERBANK_BANDS << 2)
+            for (int32 band = 0; band < SUBBANDS_NUMBER; band += 2)
             {
-                int32 temp1 = (pt_work_buff[ i ]);
-                int32 temp2 = (pt_work_buff[ i +   FILTERBANK_BANDS ]);
-                int32 temp3 = (pt_work_buff[ i + 2*FILTERBANK_BANDS ]);
-                int32 temp4 = (pt_work_buff[ i + 3*FILTERBANK_BANDS ]);
-                *(inData++) = temp1;
-                *(inData++) = temp2;
-                *(inData++) = temp3;
-                *(inData++) = temp4;
-            }
+                const int32 *in = &work_buff[slot + band*FILTERBANK_BANDS];
 
-            inData -= SUBBANDS_NUMBER << 1;
-            pt_work_buff++;
-
-            for (i = 0; i < SUBBANDS_NUMBER*FILTERBANK_BANDS; i += FILTERBANK_BANDS << 2)
-            {
-                int32 temp1 = (pt_work_buff[ i ]);
-                int32 temp2 = (pt_work_buff[ i +   FILTERBANK_BANDS ]);
-                int32 temp3 = (pt_work_buff[ i + 2*FILTERBANK_BANDS ]);
-                int32 temp4 = (pt_work_buff[ i + 3*FILTERBANK_BANDS ]);
-                *(inData++) = temp1;
-                *(inData++) = temp2;
-                *(inData++) = temp3;
-                *(inData++) = temp4;
+                EQUALIZER_COPY_6(in, out);
+                EQUALIZER_COPY_6(in + FILTERBANK_BANDS, out + 1);
+                out += 2;
             }
         }
     }

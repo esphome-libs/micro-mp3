@@ -108,7 +108,6 @@ Input
 ; Include all pre-processor statements here. Include conditional
 ; compile variables also.
 ----------------------------------------------------------------------------*/
-#define Qfmt(a)   (int32)(a*((int32)1<<27))
 
 /*----------------------------------------------------------------------------
 ; LOCAL FUNCTION DEFINITIONS
@@ -119,18 +118,6 @@ Input
 ; LOCAL STORE/BUFFER/POINTER DEFINITIONS
 ; Variable declaration - defined here and used outside this module
 ----------------------------------------------------------------------------*/
-const int32 CosTable_dct32[16] =
-{
-    Qfmt_31(0.50060299823520F) ,  Qfmt_31(0.50547095989754F) ,
-    Qfmt_31(0.51544730992262F) ,  Qfmt_31(0.53104259108978F) ,
-    Qfmt_31(0.55310389603444F) ,  Qfmt_31(0.58293496820613F) ,
-    Qfmt_31(0.62250412303566F) ,  Qfmt_31(0.67480834145501F) ,
-    Qfmt_31(0.74453627100230F) ,  Qfmt_31(0.83934964541553F) ,
-
-    Qfmt(0.97256823786196F) ,  Qfmt(1.16943993343288F) ,
-    Qfmt(1.48416461631417F) ,  Qfmt(2.05778100995341F) ,
-    Qfmt(3.40760841846872F) ,  Qfmt(10.19000812354803F)
-};
 
 
 /*----------------------------------------------------------------------------
@@ -302,106 +289,5 @@ void pvmp3_dct_16(int32 vec[], int32 flag)
     vec[11]  = tmp4 + vec[13];
     vec[13]  = tmp6 + vec[13];
     vec[15]  = tmp6;
-
-}
-/*----------------------------------------------------------------------------
-; FUNCTION CODE
-----------------------------------------------------------------------------*/
-void pvmp3_merge_in_place_N32(int32 vec[])
-{
-
-
-    int32 temp0;
-    int32 temp1;
-    int32 temp2;
-    int32 temp3;
-
-    temp0   = vec[14];
-    vec[14] = vec[ 7];
-    temp1   = vec[12];
-    vec[12] = vec[ 6];
-    temp2   = vec[10];
-    vec[10] = vec[ 5];
-    temp3   = vec[ 8];
-    vec[ 8] = vec[ 4];
-    vec[ 6] = vec[ 3];
-    vec[ 4] = vec[ 2];
-    vec[ 2] = vec[ 1];
-
-    vec[ 1] = (vec[16] + vec[17]);
-    vec[16] = temp3;
-    vec[ 3] = (vec[18] + vec[17]);
-    vec[ 5] = (vec[19] + vec[18]);
-    vec[18] = vec[9];
-
-    vec[ 7] = (vec[20] + vec[19]);
-    vec[ 9] = (vec[21] + vec[20]);
-    vec[20] = temp2;
-    temp2   = vec[13];
-    temp3   = vec[11];
-    vec[11] = (vec[22] + vec[21]);
-    vec[13] = (vec[23] + vec[22]);
-    vec[22] = temp3;
-    temp3   = vec[15];
-
-    vec[15] = (vec[24] + vec[23]);
-    vec[17] = (vec[25] + vec[24]);
-    vec[19] = (vec[26] + vec[25]);
-    vec[21] = (vec[27] + vec[26]);
-    vec[23] = (vec[28] + vec[27]);
-    vec[24] = temp1;
-    vec[25] = (vec[29] + vec[28]);
-    vec[26] = temp2;
-    vec[27] = (vec[30] + vec[29]);
-    vec[28] = temp0;
-    vec[29] = (vec[30] + vec[31]);
-    vec[30] = temp3;
-}
-
-
-/*----------------------------------------------------------------------------
-; FUNCTION CODE
-----------------------------------------------------------------------------*/
-
-
-
-void pvmp3_split(int32 *vect)
-{
-
-    int32 i;
-    const int32 *pt_cosTerms = &CosTable_dct32[15];
-    int32 *pt_vect   = vect;
-    int32 *pt_vect_2 = pt_vect - 1;
-
-    for (i = 3; i != 0; i--)
-    {
-        int32 tmp2 = *(pt_vect);
-        int32 tmp1 = *(pt_vect_2);
-        int32 cosx = *(pt_cosTerms--);
-        *(pt_vect_2--) = (tmp1  + tmp2);
-        *(pt_vect++)   = fxp_mul32_Q27((tmp1 - tmp2), cosx);
-
-        tmp2 = *(pt_vect);
-        tmp1 = *(pt_vect_2);
-        cosx = *(pt_cosTerms--);
-        *(pt_vect_2--) = (tmp1  + tmp2);
-        *(pt_vect++)   = fxp_mul32_Q27((tmp1 - tmp2), cosx);
-
-    }
-
-    for (i = 5; i != 0; i--)
-    {
-        int32 tmp2 = *(pt_vect);
-        int32 tmp1 = *(pt_vect_2);
-        int32 cosx = *(pt_cosTerms--);
-        *(pt_vect_2--) = (tmp1  + tmp2);
-        *(pt_vect++) = fxp_mul32_Q32((tmp1 - tmp2) << 1, cosx);
-
-        tmp2 = *(pt_vect);
-        tmp1 = *(pt_vect_2);
-        cosx = *(pt_cosTerms--);
-        *(pt_vect_2--) = (tmp1  + tmp2);
-        *(pt_vect++) = fxp_mul32_Q32((tmp1 - tmp2) << 1, cosx);
-    }
 
 }

@@ -157,6 +157,104 @@ void pvmp3_poly_phase_synthesis_start(tmp3dec_chan   *pChVars,
 }
 
 
+/*
+ * microMP3 CHANGE: the two halves of the DCT-32 around its DCT-16s moved here
+ * from pvmp3_dct_16.cpp, next to their only caller.
+ */
+static inline void pvmp3_merge_in_place_N32(int32 vec[])
+{
+
+
+    int32 temp0;
+    int32 temp1;
+    int32 temp2;
+    int32 temp3;
+
+    temp0   = vec[14];
+    vec[14] = vec[ 7];
+    temp1   = vec[12];
+    vec[12] = vec[ 6];
+    temp2   = vec[10];
+    vec[10] = vec[ 5];
+    temp3   = vec[ 8];
+    vec[ 8] = vec[ 4];
+    vec[ 6] = vec[ 3];
+    vec[ 4] = vec[ 2];
+    vec[ 2] = vec[ 1];
+
+    vec[ 1] = (vec[16] + vec[17]);
+    vec[16] = temp3;
+    vec[ 3] = (vec[18] + vec[17]);
+    vec[ 5] = (vec[19] + vec[18]);
+    vec[18] = vec[9];
+
+    vec[ 7] = (vec[20] + vec[19]);
+    vec[ 9] = (vec[21] + vec[20]);
+    vec[20] = temp2;
+    temp2   = vec[13];
+    temp3   = vec[11];
+    vec[11] = (vec[22] + vec[21]);
+    vec[13] = (vec[23] + vec[22]);
+    vec[22] = temp3;
+    temp3   = vec[15];
+
+    vec[15] = (vec[24] + vec[23]);
+    vec[17] = (vec[25] + vec[24]);
+    vec[19] = (vec[26] + vec[25]);
+    vec[21] = (vec[27] + vec[26]);
+    vec[23] = (vec[28] + vec[27]);
+    vec[24] = temp1;
+    vec[25] = (vec[29] + vec[28]);
+    vec[26] = temp2;
+    vec[27] = (vec[30] + vec[29]);
+    vec[28] = temp0;
+    vec[29] = (vec[30] + vec[31]);
+    vec[30] = temp3;
+}
+
+/*
+ * microMP3 CHANGE: unrolled, with every product a single high-word multiply.
+ * Upstream took the six factors furthest from 1 in Q27 with 64-bit products;
+ * those are split into an integer part, done in shifts and adds, and a fraction,
+ * which needs no extra headroom. The other ten double the difference first, as
+ * upstream did.
+ */
+/* nx is n * diff in uint32, where it may wrap: a product that fits still comes out right */
+#define MUL_SPLIT(nx, f)                    \
+    ((int32)((nx) + (uint32)fxp_mul32_Q32(diff, (int32)((f) * 4294967296.0))))
+
+#define SPLIT_BUTTERFLY(k, product)         \
+    low  = vect[-1-(k)];                    \
+    high = vect[k];                         \
+    diff = low - high;                      \
+    vect[-1-(k)] = low + high;              \
+    vect[k] = product;
+
+static inline void pvmp3_split(int32 *vect)
+{
+    int32 low;
+    int32 high;
+    int32 diff;
+
+    SPLIT_BUTTERFLY(0, MUL_SPLIT((((uint32)diff + ((uint32)diff << 2)) << 1), 0.19000812354803));
+    SPLIT_BUTTERFLY(1, MUL_SPLIT((uint32)diff + ((uint32)diff << 1), 0.40760841846872));
+    SPLIT_BUTTERFLY(2, MUL_SPLIT((uint32)diff << 1, 0.05778100995341));
+    SPLIT_BUTTERFLY(3, MUL_SPLIT((uint32)diff, 0.48416461631417));
+    SPLIT_BUTTERFLY(4, MUL_SPLIT((uint32)diff, 0.16943993343288));
+    SPLIT_BUTTERFLY(5, MUL_SPLIT((uint32)diff, -0.02743176213804));
+    SPLIT_BUTTERFLY(6, fxp_mul32_Q32(diff << 1, Qfmt_31(0.83934964541553F)));
+    SPLIT_BUTTERFLY(7, fxp_mul32_Q32(diff << 1, Qfmt_31(0.74453627100230F)));
+    SPLIT_BUTTERFLY(8, fxp_mul32_Q32(diff << 1, Qfmt_31(0.67480834145501F)));
+    SPLIT_BUTTERFLY(9, fxp_mul32_Q32(diff << 1, Qfmt_31(0.62250412303566F)));
+    SPLIT_BUTTERFLY(10, fxp_mul32_Q32(diff << 1, Qfmt_31(0.58293496820613F)));
+    SPLIT_BUTTERFLY(11, fxp_mul32_Q32(diff << 1, Qfmt_31(0.55310389603444F)));
+    SPLIT_BUTTERFLY(12, fxp_mul32_Q32(diff << 1, Qfmt_31(0.53104259108978F)));
+    SPLIT_BUTTERFLY(13, fxp_mul32_Q32(diff << 1, Qfmt_31(0.51544730992262F)));
+    SPLIT_BUTTERFLY(14, fxp_mul32_Q32(diff << 1, Qfmt_31(0.50547095989754F)));
+    SPLIT_BUTTERFLY(15, fxp_mul32_Q32(diff << 1, Qfmt_31(0.50060299823520F)));
+}
+
+
 /* One time step: DCT-32 in place on its 32 subband samples, then the window */
 static inline void pvmp3_poly_phase_synthesis_step(int32 *inData,
                                                    int16 *outPcm,
@@ -197,32 +295,12 @@ void pvmp3_poly_phase_synthesis_steps(tmp3dec_chan   *pChVars,
     int32 *next = &pChVars->circ_buffer[576 - (first << 5)];
     int32 *end  = &pChVars->circ_buffer[576 - (last << 5)];
 
-    /*
-     * Two steps per iteration, as upstream's loop did, so a whole granule
-     * compiles to the same loop. An odd step count runs one step first.
-     */
-    if ((last - first) & 1)
-    {
-        pvmp3_poly_phase_synthesis_step(next - SUBBANDS_NUMBER, outPcm, numChannels);
-
-        outPcm  += (numChannels << 5);
-        next    -= SUBBANDS_NUMBER;
-    }
-
     while (next != end)
     {
-        pvmp3_poly_phase_synthesis_step(next - SUBBANDS_NUMBER,
-                                        outPcm,
-                                        numChannels);
-
-        pvmp3_poly_phase_synthesis_step(next - 2 * SUBBANDS_NUMBER,
-                                        outPcm + (numChannels << 5),
-                                        numChannels);
-
-        outPcm  += (numChannels << 6);
-        next    -= 2 * SUBBANDS_NUMBER;
-
-    }/* end step loop */
+        next -= SUBBANDS_NUMBER;
+        pvmp3_poly_phase_synthesis_step(next, outPcm, numChannels);
+        outPcm += (numChannels << 5);
+    }
 }
 
 

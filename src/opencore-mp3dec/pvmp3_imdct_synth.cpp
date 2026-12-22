@@ -37,6 +37,7 @@
  Input
     int32 in[],         Pointer to spec values of current channel
     int32 overlap[],    Pointer to overlap values of current channel
+    int32 *overlap_bands, bands of overlap that may be nonzero, updated
     uint32 blk_type,    Block type
     int16 mx_band,      In case of mixed blocks, # of bands with long
                         blocks (2 or 4) else 0
@@ -130,66 +131,53 @@ Overlapping and adding with previous block
 ; Variable declaration - defined here and used outside this module
 ----------------------------------------------------------------------------*/
 /*
- *   sin(pi/36*(k+0.5)),k=0..35
+ * Long-block windows. microMP3 CHANGE: rows i = 0..8 hold w(i), -w(17-i),
+ * -w(18+i) and -w(35-i), the coefficients pvmp3_mdct_18() applies to one sum
+ * each time, with the signs its folding needs. Upstream had w(0..35) in order,
+ * w(0..5) doubled and only some of the signs.
  */
 
+/* w(k) = sin(pi/36*(k+0.5)) */
 const int32 normal_win[36] =
 {
-    Qfmt_31(0.08723877473068f),   Qfmt_31(0.26105238444010f),   Qfmt_31(0.43287922787620f),
-    Qfmt_31(0.60141159900854f),   Qfmt_31(0.76536686473018f),   Qfmt_31(0.92349722647006f),
-    Qfmt_31(0.53729960834682f),   Qfmt_31(0.60876142900872f),   Qfmt_31(0.67559020761566f),
-    Qfmt_31(-0.73727733681012f),   Qfmt_31(-0.79335334029124f),   Qfmt_31(0.84339144581289f),
-    Qfmt_31(0.88701083317822f),   Qfmt_31(0.92387953251129f),   Qfmt_31(-0.95371695074823f),
-    Qfmt_31(-0.97629600711993f),   Qfmt_31(-0.99144486137381f),   Qfmt_31(-0.99904822158186f),
-    Qfmt_31(0.99904822158186f),   Qfmt_31(0.99144486137381f),   Qfmt_31(0.97629600711993f),
-    Qfmt_31(0.95371695074823f),   Qfmt_31(0.92387953251129f),   Qfmt_31(0.88701083317822f),
-    Qfmt_31(0.84339144581289f),   Qfmt_31(0.79335334029124f),   Qfmt_31(0.73727733681012f),
-    Qfmt_31(0.67559020761566f),   Qfmt_31(0.60876142900872f),   Qfmt_31(0.53729960834682f),
-    Qfmt_31(0.46174861323503f),   Qfmt_31(0.38268343236509f),   Qfmt_31(0.30070579950427f),
-    Qfmt_31(0.21643961393810f),   Qfmt_31(0.13052619222005f),   Qfmt_31(0.04361938736534f)
+    Qfmt_31(0.04361938736534f), Qfmt_31(-0.99904822158186f), Qfmt_31(-0.99904822158186f), Qfmt_31(-0.04361938736534f),
+    Qfmt_31(0.13052619222005f), Qfmt_31(-0.99144486137381f), Qfmt_31(-0.99144486137381f), Qfmt_31(-0.13052619222005f),
+    Qfmt_31(0.21643961393810f), Qfmt_31(-0.97629600711993f), Qfmt_31(-0.97629600711993f), Qfmt_31(-0.21643961393810f),
+    Qfmt_31(0.30070579950427f), Qfmt_31(-0.95371695074823f), Qfmt_31(-0.95371695074823f), Qfmt_31(-0.30070579950427f),
+    Qfmt_31(0.38268343236509f), Qfmt_31(-0.92387953251129f), Qfmt_31(-0.92387953251129f), Qfmt_31(-0.38268343236509f),
+    Qfmt_31(0.46174861323503f), Qfmt_31(-0.88701083317822f), Qfmt_31(-0.88701083317822f), Qfmt_31(-0.46174861323503f),
+    Qfmt_31(0.53729960834682f), Qfmt_31(-0.84339144581289f), Qfmt_31(-0.84339144581289f), Qfmt_31(-0.53729960834682f),
+    Qfmt_31(0.60876142900872f), Qfmt_31(-0.79335334029124f), Qfmt_31(-0.79335334029124f), Qfmt_31(-0.60876142900872f),
+    Qfmt_31(0.67559020761566f), Qfmt_31(-0.73727733681012f), Qfmt_31(-0.73727733681012f), Qfmt_31(-0.67559020761566f),
 };
 
-
+/* w(18..23) = 1, w(24..29) = sin(pi/12*(k-18+0.5)), then 0; else as normal_win */
 const int32 start_win[36] =
 {
-    /*   k=0..17  sin(pi/36*(k+0.5)),  */
-    Qfmt_31(0.08723877473068f),   Qfmt_31(0.26105238444010f),   Qfmt_31(0.43287922787620f),
-    Qfmt_31(0.60141159900854f),   Qfmt_31(0.76536686473018f),   Qfmt_31(0.92349722647006f),
-    Qfmt_31(0.53729960834682f),   Qfmt_31(0.60876142900872f),   Qfmt_31(0.67559020761566f),
-    Qfmt_31(-0.73727733681012f),   Qfmt_31(-0.79335334029124f),   Qfmt_31(0.84339144581289f),
-    Qfmt_31(0.88701083317822f),   Qfmt_31(0.92387953251129f),   Qfmt_31(-0.95371695074823f),
-    Qfmt_31(-0.97629600711993f),   Qfmt_31(-0.99144486137381f),   Qfmt_31(-0.99904822158186f),
-
-    Qfmt_31(0.99999990000000f),   Qfmt_31(0.99999990000000f),   Qfmt_31(0.99999990000000f),
-    Qfmt_31(0.99999990000000f),   Qfmt_31(0.99999990000000f),   Qfmt_31(0.99999990000000f),
-    /*    k=24..29; sin(pi/12*(k-18+0.5)) */
-    Qfmt_31(0.99144486137381f),   Qfmt_31(0.92387953251129f),   Qfmt_31(0.79335334029124f),
-    Qfmt_31(0.60876142900872f),   Qfmt_31(0.38268343236509f),   Qfmt_31(0.13052619222005f),
-
-    Qfmt_31(0.00000000000000f),   Qfmt_31(0.00000000000000f),   Qfmt_31(0.00000000000000f),
-    Qfmt_31(0.00000000000000f),   Qfmt_31(0.00000000000000f),   Qfmt_31(0.00000000000000f)
+    Qfmt_31(0.04361938736534f), Qfmt_31(-0.99904822158186f), Qfmt_31(-0.99999990000000f), Qfmt_31(0.00000000000000f),
+    Qfmt_31(0.13052619222005f), Qfmt_31(-0.99144486137381f), Qfmt_31(-0.99999990000000f), Qfmt_31(0.00000000000000f),
+    Qfmt_31(0.21643961393810f), Qfmt_31(-0.97629600711993f), Qfmt_31(-0.99999990000000f), Qfmt_31(0.00000000000000f),
+    Qfmt_31(0.30070579950427f), Qfmt_31(-0.95371695074823f), Qfmt_31(-0.99999990000000f), Qfmt_31(0.00000000000000f),
+    Qfmt_31(0.38268343236509f), Qfmt_31(-0.92387953251129f), Qfmt_31(-0.99999990000000f), Qfmt_31(0.00000000000000f),
+    Qfmt_31(0.46174861323503f), Qfmt_31(-0.88701083317822f), Qfmt_31(-0.99999990000000f), Qfmt_31(0.00000000000000f),
+    Qfmt_31(0.53729960834682f), Qfmt_31(-0.84339144581289f), Qfmt_31(-0.99144486137381f), Qfmt_31(-0.13052619222005f),
+    Qfmt_31(0.60876142900872f), Qfmt_31(-0.79335334029124f), Qfmt_31(-0.92387953251129f), Qfmt_31(-0.38268343236509f),
+    Qfmt_31(0.67559020761566f), Qfmt_31(-0.73727733681012f), Qfmt_31(-0.79335334029124f), Qfmt_31(-0.60876142900872f),
 };
 
-
+/* w(0..5) = 0, w(6..11) = sin(pi/12*(k-6+0.5)), w(12..17) = 1; else as normal_win */
 const int32 stop_win[36] =
 {
-    Qfmt_31(0.00000000000000f),   Qfmt_31(0.00000000000000f),   Qfmt_31(0.00000000000000f),
-    Qfmt_31(0.00000000000000f),   Qfmt_31(0.00000000000000f),   Qfmt_31(0.00000000000000f),
-    /*    k=6..11; sin(pi/12*(k-6+0.5)) */
-    Qfmt_31(0.13052619222005f),   Qfmt_31(0.38268343236509f),   Qfmt_31(0.60876142900872f),
-    Qfmt_31(-0.79335334029124f),   Qfmt_31(-0.92387953251129f),   Qfmt_31(0.99144486137381f),
-
-    Qfmt_31(0.99999990000000f),   Qfmt_31(0.99999990000000f),   Qfmt_31(-0.99999990000000f),
-    Qfmt_31(-0.99999990000000f),   Qfmt_31(-0.99999990000000f),   Qfmt_31(-0.99999990000000f),
-    /*   k=18..35  sin(pi/36*(k+0.5)),  */
-    Qfmt_31(0.99904822158186f),   Qfmt_31(0.99144486137381f),   Qfmt_31(0.97629600711993f),
-    Qfmt_31(0.95371695074823f),   Qfmt_31(0.92387953251129f),   Qfmt_31(0.88701083317822f),
-    Qfmt_31(0.84339144581289f),   Qfmt_31(0.79335334029124f),   Qfmt_31(0.73727733681012f),
-    Qfmt_31(0.67559020761566f),   Qfmt_31(0.60876142900872f),   Qfmt_31(0.53729960834682f),
-    Qfmt_31(0.46174861323503f),   Qfmt_31(0.38268343236509f),   Qfmt_31(0.30070579950427f),
-    Qfmt_31(0.21643961393810f),   Qfmt_31(0.13052619222005f),   Qfmt_31(0.04361938736534f)
+    Qfmt_31(0.00000000000000f), Qfmt_31(-0.99999990000000f), Qfmt_31(-0.99904822158186f), Qfmt_31(-0.04361938736534f),
+    Qfmt_31(0.00000000000000f), Qfmt_31(-0.99999990000000f), Qfmt_31(-0.99144486137381f), Qfmt_31(-0.13052619222005f),
+    Qfmt_31(0.00000000000000f), Qfmt_31(-0.99999990000000f), Qfmt_31(-0.97629600711993f), Qfmt_31(-0.21643961393810f),
+    Qfmt_31(0.00000000000000f), Qfmt_31(-0.99999990000000f), Qfmt_31(-0.95371695074823f), Qfmt_31(-0.30070579950427f),
+    Qfmt_31(0.00000000000000f), Qfmt_31(-0.99999990000000f), Qfmt_31(-0.92387953251129f), Qfmt_31(-0.38268343236509f),
+    Qfmt_31(0.00000000000000f), Qfmt_31(-0.99999990000000f), Qfmt_31(-0.88701083317822f), Qfmt_31(-0.46174861323503f),
+    Qfmt_31(0.13052619222005f), Qfmt_31(-0.99144486137381f), Qfmt_31(-0.84339144581289f), Qfmt_31(-0.53729960834682f),
+    Qfmt_31(0.38268343236509f), Qfmt_31(-0.92387953251129f), Qfmt_31(-0.79335334029124f), Qfmt_31(-0.60876142900872f),
+    Qfmt_31(0.60876142900872f), Qfmt_31(-0.79335334029124f), Qfmt_31(-0.73727733681012f), Qfmt_31(-0.67559020761566f),
 };
-
 
 const int32 short_win[12] =
 {
@@ -215,6 +203,7 @@ const int32 short_win[12] =
 
 void pvmp3_imdct_synth(int32  in[SUBBANDS_NUMBER*FILTERBANK_BANDS],
                        int32  overlap[SUBBANDS_NUMBER*FILTERBANK_BANDS],
+                       int32  *overlap_bands,
                        uint32 blk_type,
                        int16  mx_band,
                        int32  used_freq_lines,
@@ -329,7 +318,13 @@ void pvmp3_imdct_synth(int32  in[SUBBANDS_NUMBER*FILTERBANK_BANDS],
     }
 
 
-    for (band = bands2process; band < SUBBANDS_NUMBER; band++)
+    /*
+     * microMP3 CHANGE: the bands above have no input, so their output is the
+     * overlap alone, and they leave none behind. Upstream did this for every
+     * band up to 32; from *overlap_bands on the overlap is zero already and so
+     * is the output (pvmp3_dequantize_sample() cleared it), so stop there.
+     */
+    for (band = bands2process; band < *overlap_bands; band++)
     {
         int32 * out     = in      + (band * FILTERBANK_BANDS);
         int32 * history = overlap + (band * FILTERBANK_BANDS);
@@ -366,9 +361,15 @@ void pvmp3_imdct_synth(int32  in[SUBBANDS_NUMBER*FILTERBANK_BANDS],
                 out[slot+2] =  temp3;
             }
         }
-
-        pv_memset(history, 0, FILTERBANK_BANDS*sizeof(*overlap));
     }
+
+    if (bands2process < *overlap_bands)
+    {
+        pv_memset(overlap + (bands2process * FILTERBANK_BANDS),
+                  0,
+                  (*overlap_bands - bands2process) * FILTERBANK_BANDS * sizeof(*overlap));
+    }
+    *overlap_bands = bands2process;
 }
 
 

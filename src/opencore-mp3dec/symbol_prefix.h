@@ -26,6 +26,7 @@
 #define huffTable_24 mmp3_huffTable_24
 #define huffTable_3 mmp3_huffTable_3
 #define huffTable_32 mmp3_huffTable_32
+#define huffTable_33 mmp3_huffTable_33
 #define huffTable_5 mmp3_huffTable_5
 #define huffTable_6 mmp3_huffTable_6
 #define huffTable_7 mmp3_huffTable_7
@@ -35,7 +36,6 @@
 #define mp3_bitrate mmp3_mp3_bitrate
 #define mp3_s_freq mmp3_mp3_s_freq
 #define mp3_sfBandIndex mmp3_mp3_sfBandIndex
-#define mp3_shortwindBandWidths mmp3_mp3_shortwindBandWidths
 #define power_1_third mmp3_power_1_third
 #define power_one_third mmp3_power_one_third
 #define pqmfSynthWin mmp3_pqmfSynthWin
@@ -45,24 +45,6 @@
 #define pvmp3_dct_6 mmp3_pvmp3_dct_6
 #define pvmp3_dct_9 mmp3_pvmp3_dct_9
 #define pvmp3_decode_header mmp3_pvmp3_decode_header
-#define pvmp3_decode_huff_cw_tab0 mmp3_pvmp3_decode_huff_cw_tab0
-#define pvmp3_decode_huff_cw_tab1 mmp3_pvmp3_decode_huff_cw_tab1
-#define pvmp3_decode_huff_cw_tab10 mmp3_pvmp3_decode_huff_cw_tab10
-#define pvmp3_decode_huff_cw_tab11 mmp3_pvmp3_decode_huff_cw_tab11
-#define pvmp3_decode_huff_cw_tab12 mmp3_pvmp3_decode_huff_cw_tab12
-#define pvmp3_decode_huff_cw_tab13 mmp3_pvmp3_decode_huff_cw_tab13
-#define pvmp3_decode_huff_cw_tab15 mmp3_pvmp3_decode_huff_cw_tab15
-#define pvmp3_decode_huff_cw_tab16 mmp3_pvmp3_decode_huff_cw_tab16
-#define pvmp3_decode_huff_cw_tab2 mmp3_pvmp3_decode_huff_cw_tab2
-#define pvmp3_decode_huff_cw_tab24 mmp3_pvmp3_decode_huff_cw_tab24
-#define pvmp3_decode_huff_cw_tab3 mmp3_pvmp3_decode_huff_cw_tab3
-#define pvmp3_decode_huff_cw_tab32 mmp3_pvmp3_decode_huff_cw_tab32
-#define pvmp3_decode_huff_cw_tab33 mmp3_pvmp3_decode_huff_cw_tab33
-#define pvmp3_decode_huff_cw_tab5 mmp3_pvmp3_decode_huff_cw_tab5
-#define pvmp3_decode_huff_cw_tab6 mmp3_pvmp3_decode_huff_cw_tab6
-#define pvmp3_decode_huff_cw_tab7 mmp3_pvmp3_decode_huff_cw_tab7
-#define pvmp3_decode_huff_cw_tab8 mmp3_pvmp3_decode_huff_cw_tab8
-#define pvmp3_decode_huff_cw_tab9 mmp3_pvmp3_decode_huff_cw_tab9
 #define pvmp3_decode_layer1 mmp3_pvmp3_decode_layer1
 #define pvmp3_decode_layer2 mmp3_pvmp3_decode_layer2
 #define pvmp3_decoderMemRequirements mmp3_pvmp3_decoderMemRequirements
@@ -79,7 +61,6 @@
 #define pvmp3_layer12_frame_length mmp3_pvmp3_layer12_frame_length
 #define pvmp3_mdct_18 mmp3_pvmp3_mdct_18
 #define pvmp3_mdct_6 mmp3_pvmp3_mdct_6
-#define pvmp3_merge_in_place_N32 mmp3_pvmp3_merge_in_place_N32
 #define pvmp3_mpeg2_get_scale_data mmp3_pvmp3_mpeg2_get_scale_data
 #define pvmp3_mpeg2_get_scale_factors mmp3_pvmp3_mpeg2_get_scale_factors
 #define pvmp3_mpeg2_stereo_proc mmp3_pvmp3_mpeg2_stereo_proc
@@ -91,7 +72,6 @@
 #define pvmp3_polyphase_filter_window_xtensa mmp3_pvmp3_polyphase_filter_window_xtensa
 #define pvmp3_reorder mmp3_pvmp3_reorder
 #define pvmp3_resetDecoder mmp3_pvmp3_resetDecoder
-#define pvmp3_split mmp3_pvmp3_split
 #define pvmp3_st_intensity mmp3_pvmp3_st_intensity
 #define pvmp3_st_intensity_ver2 mmp3_pvmp3_st_intensity_ver2
 #define pvmp3_st_mid_side mmp3_pvmp3_st_mid_side

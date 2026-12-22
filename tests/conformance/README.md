@@ -27,15 +27,14 @@ reference:
   ~101 dB PSNR).
 - **Peak bound:** max |diff| at most `2^-14` of full scale = **2 LSB** at 16-bit.
 
-That sweep is not in this set. Every gated vector but one still meets both the
-~101 dB RMS bound and the 2 LSB peak, with a 1 LSB peak throughout: Layer III
-lands at ~104.3-108.2 dB (116.2 for the one-frame tag vectors), Layers I and II
-at ~105.4-112.4 dB. The exception is `M2L3_noise`, a full-scale noise signal,
-at 99.6 dB.
+That sweep is not in this set. Every gated vector still meets both the ~101 dB
+RMS bound and the 2 LSB peak: Layer III lands at ~104.9-108.5 dB (110.9 for the
+one-frame tag vectors), Layers I and II at ~104.8-111.0 dB, and all but one
+(`l3-test45`, 2 LSB) peak at 1 LSB.
 
-The gate's PSNR floor is **96 dB** (minimp3's threshold), set below `M2L3_noise`
-rather than at the full-accuracy ~101 dB so that vector passes; it stays well
-above the standard's "limited accuracy" tier (`2^-11/sqrt(12)`, ~4.6 LSB,
+The gate's PSNR floor is **96 dB** (minimp3's threshold), below the full-accuracy
+~101 dB to leave room for a deliberate trade; it stays well above the standard's
+"limited accuracy" tier (`2^-11/sqrt(12)`, ~4.6 LSB,
 ~77 dB). The peak bound is held at the full-accuracy 2 LSB for every vector.
 
 The gate also bounds the **mean error over all gated vectors together** at
@@ -43,7 +42,7 @@ The gate also bounds the **mean error over all gated vectors together** at
 error, such as a truncating product left uncompensated, is easy to bring back
 and costs several dB against these 16-bit references while still clearing the
 96 dB floor: the polyphase window's uncompensated truncation measured -0.066
-LSB, the decoder now measures -0.007. Single vectors are not bias-gated, since
+LSB, the decoder now measures -0.006. Single vectors are not bias-gated, since
 some are one frame long and their mean is mostly noise.
 
 Thresholds are overridable (`MIN_PSNR`, `MAX_DIFF`, `MAX_BIAS` environment
@@ -120,10 +119,10 @@ alignment:
 
 ```text
 VECTOR                         RESULT
-l3-compl.bit    rate=48000 ch=1 dec/ch=248832 ref/ch=248832 errs=0 | PSNR@0=106.53 maxdiff@0=1 | off=0 PSNR=106.53 maxdiff=1 | bias=-0.0041 diffsum=-1026 n=248832 | PASS
+l3-compl.bit    rate=48000 ch=1 dec/ch=248832 ref/ch=248832 errs=0 | PSNR@0=106.45 maxdiff@0=1 | off=0 PSNR=106.45 maxdiff=1 | bias=-0.0033 diffsum=-811 n=248832 | PASS
 ...
-Mean error over all gated vectors: -0.0071 LSB (7532160 samples, limit +/-0.02)
-RESULT: all 67 gated Layer I/II/III vectors >= 96 dB PSNR and <= 2 LSB peak; mean error -0.0071 LSB within +/-0.02
+Mean error over all gated vectors: -0.0064 LSB (7532160 samples, limit +/-0.02)
+RESULT: all 67 gated Layer I/II/III vectors >= 96 dB PSNR and <= 2 LSB peak; mean error -0.0064 LSB within +/-0.02
 ```
 
 `PASS`/`FAIL` is per the gate above. `NODATA` marks a stream this decoder does

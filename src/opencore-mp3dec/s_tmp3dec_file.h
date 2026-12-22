@@ -49,7 +49,6 @@
 ----------------------------------------------------------------------------*/
 #include "s_tmp3dec_chan.h"
 #include "s_mp3bits.h"
-#include "s_huffcodetab.h"
 
 /*----------------------------------------------------------------------------
 ; MACROS
@@ -105,7 +104,6 @@ extern "C"
         tmp3Bits        mainDataStream;
         uint8           mainDataBuffer[BUFSIZE];
         tmp3Bits        inputStream;
-        huffcodetab     ht[HUFF_TBL];
         /*
          * microMP3 CHANGE: resumable polyphase synthesis. pvmp3_framedecoder()
          * decodes a frame up to the synthesis filterbank and leaves its PCM

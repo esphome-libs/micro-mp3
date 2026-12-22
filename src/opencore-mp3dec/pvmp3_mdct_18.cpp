@@ -92,25 +92,19 @@ Returns
 ; LOCAL STORE/BUFFER/POINTER DEFINITIONS
 ; Variable declaration - defined here and used outside this module
 ----------------------------------------------------------------------------*/
-const int32 cosTerms_dct18[9] =
-{
-    Qfmt(0.50190991877167f),   Qfmt(0.51763809020504f),   Qfmt(0.55168895948125f),
-    Qfmt(0.61038729438073f),   Qfmt(0.70710678118655f),   Qfmt(0.87172339781055f),
-    Qfmt(1.18310079157625f),   Qfmt(1.93185165257814f),   Qfmt(5.73685662283493f)
-};
-
-
-const int32 cosTerms_1_ov_cos_phi[18] =
-{
-
-    Qfmt1(0.50047634258166f),  Qfmt1(0.50431448029008f),  Qfmt1(0.51213975715725f),
-    Qfmt1(0.52426456257041f),  Qfmt1(0.54119610014620f),  Qfmt1(0.56369097343317f),
-    Qfmt1(0.59284452371708f),  Qfmt1(0.63023620700513f),  Qfmt1(0.67817085245463f),
-
-    Qfmt2(0.74009361646113f),  Qfmt2(0.82133981585229f),  Qfmt2(0.93057949835179f),
-    Qfmt2(1.08284028510010f),  Qfmt2(1.30656296487638f),  Qfmt2(1.66275476171152f),
-    Qfmt2(2.31011315767265f),  Qfmt2(3.83064878777019f),  Qfmt2(11.46279281302667f)
-};
+/*
+ * microMP3 CHANGE: every product is one fxp_mul32_Q32, a single high-word
+ * multiply. Upstream took the factors above 1 in Q27 and Q28 with 64-bit
+ * products. A factor c = n + f is split instead, with |f| < 0.5: n * x in shifts
+ * and adds, plus f * x, which needs no headroom beyond the product's own.
+ * MUL_ABOVE_HALF does the same with n = 1. MUL_BELOW_1 doubles x instead, which
+ * costs a bit of headroom, so it is only for the inputs that upstream doubled too.
+ */
+#define MUL_BELOW_1(x, c)     fxp_mul32_Q32((x) << 1, Qfmt_31(c))
+#define MUL_BELOW_HALF(x, c)  fxp_mul32_Q32((x), (int32)((c) * 4294967296.0))
+#define MUL_ABOVE_HALF(x, c)  ((x) + MUL_BELOW_HALF((x), (c) - 1.0))
+/* nx is n * x in uint32, where it may wrap: a product that fits still comes out right */
+#define MUL_ABOVE_1(nx, x, f) ((int32)((nx) + (uint32)MUL_BELOW_HALF((x), (f))))
 
 /*----------------------------------------------------------------------------
 ; EXTERNAL FUNCTION REFERENCES
@@ -128,159 +122,155 @@ const int32 cosTerms_1_ov_cos_phi[18] =
 
 
 
+/* out[i] and out[17-i] of the overlap-add: both windowed values of the sum s */
+#define OVERLAP_ADD(i, s)                                                       \
+    tmp = (s) << 1;                                                             \
+    vec[i]      = fxp_mac32_Q32(history[i],      tmp, window[4*(i)]);           \
+    vec[17-(i)] = fxp_mac32_Q32(history[17-(i)], tmp, window[4*(i) + 1]);
+
+/* the next block's overlap[i] and overlap[17-i] */
+#define NEXT_OVERLAP(i, s)                                                      \
+    tmp = (s) << 1;                                                             \
+    history[i]      = fxp_mul32_Q32(tmp, window[4*(i) + 2]);                    \
+    history[17-(i)] = fxp_mul32_Q32(tmp, window[4*(i) + 3]);
+
+
+/*
+ * microMP3 CHANGE: rewritten around a local buffer. The arithmetic is
+ * upstream's fast DCT-IV: butterflies, two 9-point DCTs, the odd terms'
+ * differences, sums of neighbouring terms, then window and overlap-add.
+ * Upstream reordered the terms in vec and stored the unwindowed overlap in
+ * history before loading it back; here each sum is used where it is computed.
+ * window holds the four coefficients that share a sum together, see
+ * pvmp3_imdct_synth.cpp.
+ */
 void pvmp3_mdct_18(int32 vec[], int32 *history, const int32 *window)
 {
-    int32 i;
+    int32 even[9];
+    int32 odd[9];
+    int32 x;
+    int32 y;
     int32 tmp;
-    int32 tmp1;
-    int32 tmp2;
-    int32 tmp3;
-    int32 tmp4;
+    int32 term;     /* odd-indexed DCT-IV term */
+    int32 next;     /* even-indexed one */
 
+    x = MUL_BELOW_1(vec[0], 0.50047634258166);
+    y = vec[17];
+    y = MUL_ABOVE_1(((uint32)y << 3) + (uint32)y + ((uint32)y << 1), y, 0.46279281302667);
+    even[0] = x + y;
+    odd[8] = x - y;
 
+    x = MUL_BELOW_1(vec[1], 0.50431448029008);
+    y = vec[16];
+    y = MUL_ABOVE_1((uint32)y << 2, y, -0.16935121222980);
+    even[1] = x + y;
+    odd[7] = x - y;
 
-    const int32 *pt_cos_split = cosTerms_dct18;
-    const int32 *pt_cos       = cosTerms_1_ov_cos_phi;
-    const int32 *pt_cos_x     = &cosTerms_1_ov_cos_phi[17];
-    int32 *pt_vec   =  vec;
-    int32 *pt_vec_o = &vec[17];
+    x = MUL_BELOW_1(vec[2], 0.51213975715725);
+    y = vec[15];
+    y = MUL_ABOVE_1((uint32)y << 1, y, 0.31011315767265);
+    even[2] = x + y;
+    odd[6] = x - y;
 
+    x = MUL_BELOW_1(vec[3], 0.52426456257041);
+    y = vec[14];
+    y = MUL_ABOVE_1((uint32)y << 1, y, -0.33724523828848);
+    even[3] = x + y;
+    odd[5] = x - y;
 
-    for (i = 9; i != 0; i--)
-    {
-        tmp  = *(pt_vec);
-        tmp1 = *(pt_vec_o);
-        tmp  = fxp_mul32_Q32(tmp << 1,  *(pt_cos++));
-        tmp1 = fxp_mul32_Q27(tmp1, *(pt_cos_x--));
-        *(pt_vec++)   =   tmp + tmp1 ;
-        *(pt_vec_o--) = fxp_mul32_Q28((tmp - tmp1), *(pt_cos_split++));
-    }
+    x = MUL_BELOW_1(vec[4], 0.54119610014620);
+    y = vec[13];
+    y = MUL_ABOVE_1((uint32)y, y, 0.30656296487638);
+    even[4] = x + y;
+    odd[4] = x - y;
 
+    x = MUL_BELOW_1(vec[5], 0.56369097343317);
+    y = vec[12];
+    y = MUL_ABOVE_1((uint32)y, y, 0.08284028510010);
+    even[5] = x + y;
+    odd[3] = x - y;
 
-    pvmp3_dct_9(vec);         // Even terms
-    pvmp3_dct_9(&vec[9]);     // Odd  terms
+    x = MUL_BELOW_1(vec[6], 0.59284452371708);
+    y = vec[11];
+    y = MUL_ABOVE_HALF(y, 0.93057949835179);
+    even[6] = x + y;
+    x -= y;
+    odd[2] = MUL_ABOVE_1((uint32)x, x, 0.18310079157625);
 
+    x = MUL_BELOW_1(vec[7], 0.63023620700513);
+    y = vec[10];
+    y = MUL_ABOVE_HALF(y, 0.82133981585229);
+    even[7] = x + y;
+    x -= y;
+    odd[1] = MUL_ABOVE_1((uint32)x << 1, x, -0.06814834742186);
 
-    tmp3     = vec[16];  //
-    vec[16]  = vec[ 8];
-    tmp4     = vec[14];  //
-    vec[14]  = vec[ 7];
-    tmp      = vec[12];
-    vec[12]  = vec[ 6];
-    tmp2     = vec[10];  // vec[10]
-    vec[10]  = vec[ 5];
-    vec[ 8]  = vec[ 4];
-    vec[ 6]  = vec[ 3];
-    vec[ 4]  = vec[ 2];
-    vec[ 2]  = vec[ 1];
-    vec[ 1]  = vec[ 9] - tmp2; //  vec[9] +  vec[10]
-    vec[ 3]  = vec[11] - tmp2;
-    vec[ 5]  = vec[11] - tmp;
-    vec[ 7]  = vec[13] - tmp;
-    vec[ 9]  = vec[13] - tmp4;
-    vec[11]  = vec[15] - tmp4;
-    vec[13]  = vec[15] - tmp3;
-    vec[15]  = vec[17] - tmp3;
+    x = MUL_BELOW_1(vec[8], 0.67817085245463);
+    y = vec[9];
+    y = MUL_ABOVE_HALF(y, 0.74009361646113);
+    even[8] = x + y;
+    x -= y;
+    odd[0] = MUL_ABOVE_1(((uint32)x + ((uint32)x << 1)) << 1, x, -0.26314337716507);
 
+    pvmp3_dct_9(even);
 
-    /* overlap and add */
+    /* here and not above, where they would need more registers than Xtensa has */
+    x = odd[8];
+    odd[8] = MUL_ABOVE_HALF(x, 0.50190991877167);
+    x = odd[7];
+    odd[7] = MUL_ABOVE_HALF(x, 0.51763809020504);
+    x = odd[6];
+    odd[6] = MUL_ABOVE_HALF(x, 0.55168895948125);
+    x = odd[5];
+    odd[5] = MUL_ABOVE_HALF(x, 0.61038729438073);
+    x = odd[4];
+    odd[4] = MUL_ABOVE_HALF(x, 0.70710678118655);
+    x = odd[3];
+    odd[3] = MUL_ABOVE_HALF(x, 0.87172339781055);
+    pvmp3_dct_9(odd);
 
-    tmp2 = vec[0];
-    tmp3 = vec[9];
+    /* terms 2k are even[k]; terms 1, 3, .. 17 are o0-o1, o2-o1, o2-o3, .. o8 */
+    x    = odd[5];
+    term = odd[4] - x;                  /* term 9 */
+    next = even[5];
+    OVERLAP_ADD(0, term + next);
+    y    = odd[6];
+    term = y - x;
+    OVERLAP_ADD(1, next + term);
+    next = even[6];
+    OVERLAP_ADD(2, term + next);
+    x    = odd[7];
+    term = y - x;
+    OVERLAP_ADD(3, next + term);
+    next = even[7];
+    OVERLAP_ADD(4, term + next);
+    y    = odd[8];
+    term = y - x;
+    OVERLAP_ADD(5, next + term);
+    next = even[8];
+    OVERLAP_ADD(6, term + next);
+    OVERLAP_ADD(7, next + y);
+    OVERLAP_ADD(8, y);
 
-    for (i = 0; i < 6; i++)
-    {
-        tmp  = history[ i];
-        tmp4 = vec[i+10];
-        vec[i+10] = tmp3 + tmp4;
-        tmp1 = vec[i+1];
-        vec[ i] =  fxp_mac32_Q32(tmp, (vec[i+10]), window[ i]);
-        tmp3 = tmp4;
-        history[i  ] = -(tmp2 + tmp1);
-        tmp2 = tmp1;
-    }
-
-    tmp  = history[ 6];
-    tmp4 = vec[16];
-    vec[16] = tmp3 + tmp4;
-    tmp1 = vec[7];
-    vec[ 6] =  fxp_mac32_Q32(tmp, vec[16] << 1, window[ i]);
-    tmp  = history[ 7];
-    history[6] = -(tmp2 + tmp1);
-    history[7] = -(tmp1 + vec[8]);
-
-    tmp1  = history[ 8];
-    tmp4    = vec[17] + tmp4;
-    vec[ 7] =  fxp_mac32_Q32(tmp, tmp4 << 1, window[ 7]);
-    history[8] = -(vec[8] + vec[9]);
-    vec[ 8] =  fxp_mac32_Q32(tmp1, vec[17] << 1, window[ 8]);
-
-    tmp  = history[9];
-    tmp1 = history[17];
-    tmp2 = history[16];
-    vec[ 9] =  fxp_mac32_Q32(tmp,  vec[17] << 1, window[ 9]);
-
-    vec[17] =  fxp_mac32_Q32(tmp1, vec[10] << 1, window[17]);
-    vec[10] = -vec[ 16];
-    vec[16] =  fxp_mac32_Q32(tmp2, vec[11] << 1, window[16]);
-    tmp1 = history[15];
-    tmp2 = history[14];
-    vec[11] = -vec[ 15];
-    vec[15] =  fxp_mac32_Q32(tmp1, vec[12] << 1, window[15]);
-    vec[12] = -vec[ 14];
-    vec[14] =  fxp_mac32_Q32(tmp2, vec[13] << 1, window[14]);
-
-    tmp  = history[13];
-    tmp1 = history[12];
-    tmp2 = history[11];
-    tmp3 = history[10];
-    vec[13] =  fxp_mac32_Q32(tmp,  vec[12] << 1, window[13]);
-    vec[12] =  fxp_mac32_Q32(tmp1, vec[11] << 1, window[12]);
-    vec[11] =  fxp_mac32_Q32(tmp2, vec[10] << 1, window[11]);
-    vec[10] =  fxp_mac32_Q32(tmp3,    tmp4 << 1, window[10]);
-
-
-    /* next iteration overlap */
-
-    tmp1 = history[ 8];
-    tmp3 = history[ 7];
-    tmp2 = history[ 1];
-    tmp  = history[ 0];
-    tmp1 <<= 1;
-    tmp3 <<= 1;
-
-    history[ 0] = fxp_mul32_Q32(tmp1, window[18]);
-    history[17] = fxp_mul32_Q32(tmp1, window[35]);
-    history[ 1] = fxp_mul32_Q32(tmp3, window[19]);
-    history[16] = fxp_mul32_Q32(tmp3, window[34]);
-
-    tmp2 <<= 1;
-    tmp  <<= 1;
-    history[ 7] = fxp_mul32_Q32(tmp2, window[25]);
-    history[10] = fxp_mul32_Q32(tmp2, window[28]);
-    history[ 8] = fxp_mul32_Q32(tmp,  window[26]);
-    history[ 9] = fxp_mul32_Q32(tmp,  window[27]);
-
-    tmp1 = history[ 6];
-    tmp3 = history[ 5];
-    tmp4 = history[ 4];
-    tmp2 = history[ 3];
-    tmp  = history[ 2];
-
-    tmp1 <<= 1;
-    tmp3 <<= 1;
-    tmp4 <<= 1;
-
-    history[ 2] = fxp_mul32_Q32(tmp1, window[20]);
-    history[15] = fxp_mul32_Q32(tmp1, window[33]);
-    history[ 3] = fxp_mul32_Q32(tmp3, window[21]);
-    history[14] = fxp_mul32_Q32(tmp3, window[32]);
-    history[ 4] = fxp_mul32_Q32(tmp4, window[22]);
-    history[13] = fxp_mul32_Q32(tmp4, window[31]);
-    tmp2 <<= 1;
-    tmp  <<= 1;
-    history[ 5] = fxp_mul32_Q32(tmp2, window[23]);
-    history[12] = fxp_mul32_Q32(tmp2, window[30]);
-    history[ 6] = fxp_mul32_Q32(tmp,  window[24]);
-    history[11] = fxp_mul32_Q32(tmp,  window[29]);
+    x    = odd[4];
+    term = x - odd[5];                  /* term 9 again */
+    next = even[4];
+    NEXT_OVERLAP(0, next + term);
+    y    = odd[3];
+    term = x - y;
+    NEXT_OVERLAP(1, term + next);
+    next = even[3];
+    NEXT_OVERLAP(2, next + term);
+    x    = odd[2];
+    term = x - y;
+    NEXT_OVERLAP(3, term + next);
+    next = even[2];
+    NEXT_OVERLAP(4, next + term);
+    y    = odd[1];
+    term = x - y;
+    NEXT_OVERLAP(5, term + next);
+    next = even[1];
+    NEXT_OVERLAP(6, next + term);
+    term = odd[0] - y;
+    NEXT_OVERLAP(7, term + next);
+    NEXT_OVERLAP(8, even[0] + term);
 }
