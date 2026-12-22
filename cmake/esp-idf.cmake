@@ -29,41 +29,48 @@ endfunction()
 # ==============================================================================
 # mp3_set_per_file_optimization
 # ==============================================================================
-# Compiles the listed hot decoder sources at -Os instead of the -O2 baseline.
-# The per-source flag is appended after the target-wide -O2, so -Os wins for
-# these files only; every other file keeps -O2.
+# Tunes the compiler flags of single sources on top of the target-wide -O2.
 #
-# These transforms and the stereo/huffman/dequant paths are bound by register
-# spills and constant reloads, not by their multiplies. At -Os GCC issues fewer
-# loads and stores on these files, and they decode measurably faster on hardware
-# (verified on esp32-s3 and esp32-p4); -O2's extra unrolling and scheduling cost
-# more than they buy here. A few equally hot files (the polyphase window and
-# synthesis) regress under -Os, so they are deliberately left at -O2.
+# The transforms, the dequantizer and the stereo code are long runs of
+# straight-line arithmetic that need more registers than Xtensa has. GCC's
+# scheduling pass before register allocation lengthens the values' lifetimes
+# there and causes spills, so these files are built without it; the pass after
+# allocation still schedules them. The MPEG-2 stereo code is large and seldom
+# hot, so it is built for size.
 #
 # set_source_files_properties needs TARGET_DIRECTORY so the property lands in the
 # scope where TARGET was defined: under ESP-IDF the component library is created
 # in a different scope than this helper, and a plain call there is silently
-# ignored (the files would stay at -O2). TARGET_DIRECTORY requires CMake 3.18,
-# which is why the top-level cmake_minimum_required is 3.18.
+# ignored (the files would stay at plain -O2). TARGET_DIRECTORY requires CMake
+# 3.18, which is why the top-level cmake_minimum_required is 3.18.
 #
 # Arguments:
 #   TARGET       - the library target the sources are compiled into
 #   OPENCORE_DIR - absolute path to src/opencore-mp3dec
 # ==============================================================================
 function(mp3_set_per_file_optimization TARGET OPENCORE_DIR)
-    set(_mp3_size_tuned_sources
+    set(_mp3_unscheduled_sources
         pvmp3_alias_reduction.cpp
         pvmp3_dct_16.cpp
+        pvmp3_dct_6.cpp
         pvmp3_dct_9.cpp
-        pvmp3_decode_huff_cw.cpp
         pvmp3_dequantize_sample.cpp
         pvmp3_equalizer.cpp
-        pvmp3_huffman_parsing.cpp
         pvmp3_imdct_synth.cpp
-        pvmp3_mpeg2_stereo_proc.cpp
+        pvmp3_poly_phase_synthesis.cpp
         pvmp3_reorder.cpp
         pvmp3_stereo_proc.cpp
     )
+    set(_mp3_size_tuned_sources
+        pvmp3_mpeg2_stereo_proc.cpp
+    )
+    foreach(_src IN LISTS _mp3_unscheduled_sources)
+        set_source_files_properties(
+            "${OPENCORE_DIR}/${_src}"
+            TARGET_DIRECTORY ${TARGET}
+            PROPERTIES COMPILE_OPTIONS "-fno-schedule-insns"
+        )
+    endforeach()
     foreach(_src IN LISTS _mp3_size_tuned_sources)
         set_source_files_properties(
             "${OPENCORE_DIR}/${_src}"
@@ -119,7 +126,7 @@ function(mp3_configure_esp_idf COMPONENT_LIB COMPONENT_DIR)
         -Wno-sign-compare
     )
 
-    # Set optimization flags (-O2 baseline, then -Os on the files that benefit)
+    # Set optimization flags (-O2 baseline, then the per-file ones)
     mp3_set_optimization_flags(${COMPONENT_LIB})
     mp3_set_per_file_optimization(${COMPONENT_LIB} "${MP3_SOURCE_DIR}")
 endfunction()

@@ -69,6 +69,18 @@
 // Every decoder source and header comes through here, ahead of its declarations
 #include "symbol_prefix.h"
 
+/* microMP3: keep a function out of its caller's loop; mark a condition as rare */
+#if defined(__GNUC__) || defined(__clang__)
+#define MP3_NOINLINE __attribute__((noinline))
+#define MP3_RARE(condition) __builtin_expect(!!(condition), 0)
+#elif defined(_MSC_VER)
+#define MP3_NOINLINE __declspec(noinline)
+#define MP3_RARE(condition) (condition)
+#else
+#define MP3_NOINLINE
+#define MP3_RARE(condition) (condition)
+#endif
+
 typedef int8_t int8;
 typedef uint8_t uint8;
 typedef int16_t int16;

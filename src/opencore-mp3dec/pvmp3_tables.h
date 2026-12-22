@@ -90,7 +90,6 @@ extern "C"
     extern const int32    power_one_third[513];
 
     extern const  mp3_scaleFactorBandIndex mp3_sfBandIndex[9];
-    extern const int32 mp3_shortwindBandWidths[9][13];
     extern const int32 pqmfSynthWin[(HAN_SIZE/2) + 8];
 
 

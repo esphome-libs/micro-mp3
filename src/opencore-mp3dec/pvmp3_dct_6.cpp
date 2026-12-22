@@ -79,13 +79,22 @@ Returns
 ; Include all pre-processor statements here. Include conditional
 ; compile variables also.
 ----------------------------------------------------------------------------*/
-#define Qfmt30(a)   (Int32)(a*((Int32)1<<30) + (a>=0?0.5F:-0.5F))
+/* microMP3: every dct_6 coefficient has magnitude < 1, so each is stored in Q31
+ * and multiplied with the Q32 helper (fxp_mul32_Q32, the high word of the 64-bit
+ * product) on data pre-shifted << 1, in place of the Q30 helper. ((a << 1) * cQ31)
+ * >> 32 equals fxp_mul32_Q30(a, cQ30) in scale, so the result is unchanged. This
+ * matches the sibling DCT pvmp3_dct_9.cpp, which already uses this form. The
+ * constant is built in double to avoid a float-to-int conversion warning; the
+ * +/-0.5 rounds it to nearest. See CHANGES.md. */
+#define Qfmt31(a)    (Int32)((double)(a)*0x7FFFFFFF + ((a)>=0?0.5:-0.5))
 
-#define cos_pi_6     Qfmt30(  0.86602540378444f)
-#define cos_2_pi_6   Qfmt30(  0.5f)
-#define cos_7_pi_12  Qfmt30( -0.25881904510252f)
-#define cos_3_pi_12  Qfmt30(  0.70710678118655f)
-#define cos_11_pi_12 Qfmt30( -0.96592582628907f)
+#define cos_pi_6     Qfmt31(  0.86602540378444)
+#define cos_7_pi_12  Qfmt31( -0.25881904510252)
+#define cos_3_pi_12  Qfmt31(  0.70710678118655)
+#define cos_11_pi_12 Qfmt31( -0.96592582628907)
+
+#define mul_Q31(a, c)        (fxp_mul32_Q32((a) << 1, (c)))
+#define mac_Q31(a, c, acc)   (fxp_mac32_Q32((acc), (a) << 1, (c)))
 
 /*----------------------------------------------------------------------------
 ; LOCAL FUNCTION DEFINITIONS
@@ -132,18 +141,18 @@ void pvmp3_dct_6(int32 vec[])
     tmp3 =  vec[3] - vec[2];
 
     vec[0]  = tmp0 + tmp2 ;
-    vec[2]  = fxp_mul32_Q30(tmp0 - tmp2,   cos_pi_6);
+    vec[2]  = mul_Q31(tmp0 - tmp2,   cos_pi_6);
     vec[4]  = (vec[0] >> 1) - tmp1;
     vec[0] += tmp1;
 
-    tmp0    =  fxp_mul32_Q30(tmp3,  cos_7_pi_12);
-    tmp0    =  fxp_mac32_Q30(tmp4,  -cos_3_pi_12, tmp0);
-    vec[1]  =  fxp_mac32_Q30(tmp5,  cos_11_pi_12, tmp0);
+    tmp0    =  mul_Q31(tmp3,  cos_7_pi_12);
+    tmp0    =  mac_Q31(tmp4,  -cos_3_pi_12, tmp0);
+    vec[1]  =  mac_Q31(tmp5,  cos_11_pi_12, tmp0);
 
-    vec[3]  =  fxp_mul32_Q30((tmp3 + tmp4  - tmp5), cos_3_pi_12);
-    tmp0    =  fxp_mul32_Q30(tmp3, cos_11_pi_12);
-    tmp0    =  fxp_mac32_Q30(tmp4,  cos_3_pi_12, tmp0);
-    vec[5]  =  fxp_mac32_Q30(tmp5,  cos_7_pi_12, tmp0);
+    vec[3]  =  mul_Q31((tmp3 + tmp4  - tmp5), cos_3_pi_12);
+    tmp0    =  mul_Q31(tmp3, cos_11_pi_12);
+    tmp0    =  mac_Q31(tmp4,  cos_3_pi_12, tmp0);
+    vec[5]  =  mac_Q31(tmp5,  cos_7_pi_12, tmp0);
 
 }
 

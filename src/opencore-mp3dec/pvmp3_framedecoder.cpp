@@ -464,6 +464,9 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                       0,
                       SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[RIGHT]->overlap[0]));
 
+            pChVars[ LEFT]->overlap_bands = 0;
+            pChVars[RIGHT]->overlap_bands = 0;
+
             pChVars[ LEFT]->used_freq_lines = 575;
             pChVars[RIGHT]->used_freq_lines = 575;
 
@@ -597,6 +600,7 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
                 pvmp3_imdct_synth(pChVars[ch]->work_buf_int32,
                                   pChVars[ch]->overlap,
+                                  &pChVars[ch]->overlap_bands,
                                   pVars->sideInfo.ch[ch].gran[gr].block_type,
                                   mixedBlocksLongBlocks,
                                   pChVars[ ch]->used_freq_lines,
@@ -891,14 +895,11 @@ uint32 pvmp3_decoderMemRequirements(void)
 ; FUNCTION CODE
 ----------------------------------------------------------------------------*/
 
-#include "pvmp3_decode_huff_cw.h"
-
 void pvmp3_InitDecoder(tPVMP3DecoderExternal *pExt,
                        void  *pMem)
 {
 
     tmp3dec_file      *pVars;
-    huffcodetab       *pHuff;
 
     pVars = (tmp3dec_file *)pMem;
 
@@ -918,80 +919,6 @@ void pvmp3_InitDecoder(tPVMP3DecoderExternal *pExt,
 
 
     pVars->inputStream.pBuffer = pExt->pInputBuffer;
-
-    /*
-     *  Initialize huffman decoding table
-     */
-
-    pHuff = pVars->ht;
-    pHuff[0].linbits = 0;
-    pHuff[0].pdec_huff_tab = pvmp3_decode_huff_cw_tab0;
-    pHuff[1].linbits = 0;
-    pHuff[1].pdec_huff_tab = pvmp3_decode_huff_cw_tab1;
-    pHuff[2].linbits = 0;
-    pHuff[2].pdec_huff_tab = pvmp3_decode_huff_cw_tab2;
-    pHuff[3].linbits = 0;
-    pHuff[3].pdec_huff_tab = pvmp3_decode_huff_cw_tab3;
-    pHuff[4].linbits = 0;
-    pHuff[4].pdec_huff_tab = pvmp3_decode_huff_cw_tab0; /* tbl 4 is not used */
-    pHuff[5].linbits = 4;
-    pHuff[5].pdec_huff_tab = pvmp3_decode_huff_cw_tab5;
-    pHuff[6].linbits = 0;
-    pHuff[6].pdec_huff_tab = pvmp3_decode_huff_cw_tab6;
-    pHuff[7].linbits = 0;
-    pHuff[7].pdec_huff_tab = pvmp3_decode_huff_cw_tab7;
-    pHuff[8].linbits = 0;
-    pHuff[8].pdec_huff_tab = pvmp3_decode_huff_cw_tab8;
-    pHuff[9].linbits = 0;
-    pHuff[9].pdec_huff_tab = pvmp3_decode_huff_cw_tab9;
-    pHuff[10].linbits = 0;
-    pHuff[10].pdec_huff_tab = pvmp3_decode_huff_cw_tab10;
-    pHuff[11].linbits = 0;
-    pHuff[11].pdec_huff_tab = pvmp3_decode_huff_cw_tab11;
-    pHuff[12].linbits = 0;
-    pHuff[12].pdec_huff_tab = pvmp3_decode_huff_cw_tab12;
-    pHuff[13].linbits = 0;
-    pHuff[13].pdec_huff_tab = pvmp3_decode_huff_cw_tab13;
-    pHuff[14].linbits = 0;
-    pHuff[14].pdec_huff_tab = pvmp3_decode_huff_cw_tab0; /* tbl 14 is not used */
-    pHuff[15].linbits = 0;
-    pHuff[15].pdec_huff_tab = pvmp3_decode_huff_cw_tab15;
-    pHuff[16].linbits = 1;
-    pHuff[16].pdec_huff_tab = pvmp3_decode_huff_cw_tab16;
-    pHuff[17].linbits = 2;
-    pHuff[17].pdec_huff_tab = pvmp3_decode_huff_cw_tab16;
-    pHuff[18].linbits = 3;
-    pHuff[18].pdec_huff_tab = pvmp3_decode_huff_cw_tab16;
-    pHuff[19].linbits = 4;
-    pHuff[19].pdec_huff_tab = pvmp3_decode_huff_cw_tab16;
-    pHuff[20].linbits = 6;
-    pHuff[20].pdec_huff_tab = pvmp3_decode_huff_cw_tab16;
-    pHuff[21].linbits = 8;
-    pHuff[21].pdec_huff_tab = pvmp3_decode_huff_cw_tab16;
-    pHuff[22].linbits = 10;
-    pHuff[22].pdec_huff_tab = pvmp3_decode_huff_cw_tab16;
-    pHuff[23].linbits = 13;
-    pHuff[23].pdec_huff_tab = pvmp3_decode_huff_cw_tab16;
-    pHuff[24].linbits = 4;
-    pHuff[24].pdec_huff_tab = pvmp3_decode_huff_cw_tab24;
-    pHuff[25].linbits = 5;
-    pHuff[25].pdec_huff_tab = pvmp3_decode_huff_cw_tab24;
-    pHuff[26].linbits = 6;
-    pHuff[26].pdec_huff_tab = pvmp3_decode_huff_cw_tab24;
-    pHuff[27].linbits = 7;
-    pHuff[27].pdec_huff_tab = pvmp3_decode_huff_cw_tab24;
-    pHuff[28].linbits = 8;
-    pHuff[28].pdec_huff_tab = pvmp3_decode_huff_cw_tab24;
-    pHuff[29].linbits = 9;
-    pHuff[29].pdec_huff_tab = pvmp3_decode_huff_cw_tab24;
-    pHuff[30].linbits = 11;
-    pHuff[30].pdec_huff_tab = pvmp3_decode_huff_cw_tab24;
-    pHuff[31].linbits = 13;
-    pHuff[31].pdec_huff_tab = pvmp3_decode_huff_cw_tab24;
-    pHuff[32].linbits = 0;
-    pHuff[32].pdec_huff_tab = pvmp3_decode_huff_cw_tab32;
-    pHuff[33].linbits = 0;
-    pHuff[33].pdec_huff_tab = pvmp3_decode_huff_cw_tab33;
 
     /*
      *  Initialize polysynthesis circular buffer mechanism
@@ -1059,6 +986,9 @@ void pvmp3_resetDecoder(void  *pMem)
     pv_memset((void*)pChVars[ RIGHT]->overlap,
               0,
               SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[ RIGHT]->overlap[0]));
+
+    pChVars[ LEFT]->overlap_bands = 0;
+    pChVars[RIGHT]->overlap_bands = 0;
 
 
 
