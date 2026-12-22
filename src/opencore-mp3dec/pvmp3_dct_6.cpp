@@ -142,14 +142,14 @@ void pvmp3_dct_6(int32 vec[])
     vec[4]  = (vec[0] >> 1) - tmp1;
     vec[0] += tmp1;
 
-    tmp0    =  fxp_mul32_Q32(tmp3, cos_7_pi_12);
-    tmp0    =  fxp_msb32_Q32(tmp0 - tmp4, tmp4, cos_3_pi_12_less_1);
-    vec[1]  =  fxp_mac32_Q32(tmp0 - tmp5, tmp5, cos_11_pi_12_plus_1);
-
     tmp0    =  tmp3 + tmp4  - tmp5;
     vec[3]  =  fxp_mac32_Q32(tmp0, tmp0, cos_3_pi_12_less_1);
-    tmp0    =  fxp_mac32_Q32(tmp4 - tmp3, tmp3, cos_11_pi_12_plus_1);
-    tmp0    =  fxp_mac32_Q32(tmp0, tmp4, cos_3_pi_12_less_1);
+
+    /* each term is scaled before it is added, so no sum exceeds upstream's */
+    tmp4    =  fxp_mac32_Q32(tmp4, tmp4, cos_3_pi_12_less_1);
+    tmp0    =  fxp_mul32_Q32(tmp3, cos_7_pi_12) - tmp4;
+    vec[1]  =  tmp0 - fxp_msb32_Q32(tmp5, tmp5, cos_11_pi_12_plus_1);
+    tmp0    =  tmp4 - fxp_msb32_Q32(tmp3, tmp3, cos_11_pi_12_plus_1);
     vec[5]  =  fxp_mac32_Q32(tmp0, tmp5, cos_7_pi_12);
 
 }

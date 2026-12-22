@@ -308,7 +308,8 @@ needed Q27 and Q28 (64-bit) products for the factors above 1; such a factor is
 split into an integer, applied with shifts and adds, and a fraction below 0.5,
 which needs no more headroom than its own result. So are the factors between 0.5
 and 1 that upstream applied at full width; the others multiply the doubled input,
-as upstream did. The headroom is upstream's. The transform works in a local
+as upstream did. The headroom is upstream's; the integer part is added in uint32,
+because it can wrap when the product itself fits. The transform works in a local
 buffer and uses each sum where it is computed; upstream reordered the terms in
 place and stored the unwindowed overlap before loading it back.
 

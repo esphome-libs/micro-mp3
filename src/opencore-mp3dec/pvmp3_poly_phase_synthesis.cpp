@@ -219,6 +219,10 @@ static inline void pvmp3_merge_in_place_N32(int32 vec[])
  * which needs no extra headroom. The other ten double the difference first, as
  * upstream did.
  */
+/* nx is n * diff in uint32, where it may wrap: a product that fits still comes out right */
+#define MUL_SPLIT(nx, f)                    \
+    ((int32)((nx) + (uint32)fxp_mul32_Q32(diff, (int32)((f) * 4294967296.0))))
+
 #define SPLIT_BUTTERFLY(k, product)         \
     low  = vect[-1-(k)];                    \
     high = vect[k];                         \
@@ -232,12 +236,12 @@ static inline void pvmp3_split(int32 *vect)
     int32 high;
     int32 diff;
 
-    SPLIT_BUTTERFLY(0, ((diff + (diff << 2)) << 1) + fxp_mul32_Q32(diff, (int32)(0.19000812354803 * 4294967296.0)));
-    SPLIT_BUTTERFLY(1, diff + (diff << 1) + fxp_mul32_Q32(diff, (int32)(0.40760841846872 * 4294967296.0)));
-    SPLIT_BUTTERFLY(2, (diff << 1) + fxp_mul32_Q32(diff, (int32)(0.05778100995341 * 4294967296.0)));
-    SPLIT_BUTTERFLY(3, diff + fxp_mul32_Q32(diff, (int32)(0.48416461631417 * 4294967296.0)));
-    SPLIT_BUTTERFLY(4, diff + fxp_mul32_Q32(diff, (int32)(0.16943993343288 * 4294967296.0)));
-    SPLIT_BUTTERFLY(5, diff + fxp_mul32_Q32(diff, (int32)(-0.02743176213804 * 4294967296.0)));
+    SPLIT_BUTTERFLY(0, MUL_SPLIT((((uint32)diff + ((uint32)diff << 2)) << 1), 0.19000812354803));
+    SPLIT_BUTTERFLY(1, MUL_SPLIT((uint32)diff + ((uint32)diff << 1), 0.40760841846872));
+    SPLIT_BUTTERFLY(2, MUL_SPLIT((uint32)diff << 1, 0.05778100995341));
+    SPLIT_BUTTERFLY(3, MUL_SPLIT((uint32)diff, 0.48416461631417));
+    SPLIT_BUTTERFLY(4, MUL_SPLIT((uint32)diff, 0.16943993343288));
+    SPLIT_BUTTERFLY(5, MUL_SPLIT((uint32)diff, -0.02743176213804));
     SPLIT_BUTTERFLY(6, fxp_mul32_Q32(diff << 1, Qfmt_31(0.83934964541553F)));
     SPLIT_BUTTERFLY(7, fxp_mul32_Q32(diff << 1, Qfmt_31(0.74453627100230F)));
     SPLIT_BUTTERFLY(8, fxp_mul32_Q32(diff << 1, Qfmt_31(0.67480834145501F)));

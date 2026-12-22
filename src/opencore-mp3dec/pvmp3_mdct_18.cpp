@@ -103,6 +103,8 @@ Returns
 #define MUL_BELOW_1(x, c)     fxp_mul32_Q32((x) << 1, Qfmt_31(c))
 #define MUL_BELOW_HALF(x, c)  fxp_mul32_Q32((x), (int32)((c) * 4294967296.0))
 #define MUL_ABOVE_HALF(x, c)  ((x) + MUL_BELOW_HALF((x), (c) - 1.0))
+/* nx is n * x in uint32, where it may wrap: a product that fits still comes out right */
+#define MUL_ABOVE_1(nx, x, f) ((int32)((nx) + (uint32)MUL_BELOW_HALF((x), (f))))
 
 /*----------------------------------------------------------------------------
 ; EXTERNAL FUNCTION REFERENCES
@@ -154,37 +156,37 @@ void pvmp3_mdct_18(int32 vec[], int32 *history, const int32 *window)
 
     x = MUL_BELOW_1(vec[0], 0.50047634258166);
     y = vec[17];
-    y = ((y << 3) + y + (y << 1)) + MUL_BELOW_HALF(y, 0.46279281302667);
+    y = MUL_ABOVE_1(((uint32)y << 3) + (uint32)y + ((uint32)y << 1), y, 0.46279281302667);
     even[0] = x + y;
     odd[8] = x - y;
 
     x = MUL_BELOW_1(vec[1], 0.50431448029008);
     y = vec[16];
-    y = (y << 2) + MUL_BELOW_HALF(y, -0.16935121222980);
+    y = MUL_ABOVE_1((uint32)y << 2, y, -0.16935121222980);
     even[1] = x + y;
     odd[7] = x - y;
 
     x = MUL_BELOW_1(vec[2], 0.51213975715725);
     y = vec[15];
-    y = (y << 1) + MUL_BELOW_HALF(y, 0.31011315767265);
+    y = MUL_ABOVE_1((uint32)y << 1, y, 0.31011315767265);
     even[2] = x + y;
     odd[6] = x - y;
 
     x = MUL_BELOW_1(vec[3], 0.52426456257041);
     y = vec[14];
-    y = (y << 1) + MUL_BELOW_HALF(y, -0.33724523828848);
+    y = MUL_ABOVE_1((uint32)y << 1, y, -0.33724523828848);
     even[3] = x + y;
     odd[5] = x - y;
 
     x = MUL_BELOW_1(vec[4], 0.54119610014620);
     y = vec[13];
-    y = y + MUL_BELOW_HALF(y, 0.30656296487638);
+    y = MUL_ABOVE_1((uint32)y, y, 0.30656296487638);
     even[4] = x + y;
     odd[4] = x - y;
 
     x = MUL_BELOW_1(vec[5], 0.56369097343317);
     y = vec[12];
-    y = y + MUL_BELOW_HALF(y, 0.08284028510010);
+    y = MUL_ABOVE_1((uint32)y, y, 0.08284028510010);
     even[5] = x + y;
     odd[3] = x - y;
 
@@ -193,21 +195,21 @@ void pvmp3_mdct_18(int32 vec[], int32 *history, const int32 *window)
     y = MUL_ABOVE_HALF(y, 0.93057949835179);
     even[6] = x + y;
     x -= y;
-    odd[2] = x + MUL_BELOW_HALF(x, 0.18310079157625);
+    odd[2] = MUL_ABOVE_1((uint32)x, x, 0.18310079157625);
 
     x = MUL_BELOW_1(vec[7], 0.63023620700513);
     y = vec[10];
     y = MUL_ABOVE_HALF(y, 0.82133981585229);
     even[7] = x + y;
     x -= y;
-    odd[1] = (x << 1) + MUL_BELOW_HALF(x, -0.06814834742186);
+    odd[1] = MUL_ABOVE_1((uint32)x << 1, x, -0.06814834742186);
 
     x = MUL_BELOW_1(vec[8], 0.67817085245463);
     y = vec[9];
     y = MUL_ABOVE_HALF(y, 0.74009361646113);
     even[8] = x + y;
     x -= y;
-    odd[0] = ((x + (x << 1)) << 1) + MUL_BELOW_HALF(x, -0.26314337716507);
+    odd[0] = MUL_ABOVE_1(((uint32)x + ((uint32)x << 1)) << 1, x, -0.26314337716507);
 
     pvmp3_dct_9(even);
 
