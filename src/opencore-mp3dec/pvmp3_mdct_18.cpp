@@ -97,11 +97,12 @@ Returns
  * multiply. Upstream took the factors above 1 in Q27 and Q28 with 64-bit
  * products. A factor c = n + f is split instead, with |f| < 0.5: n * x in shifts
  * and adds, plus f * x, which needs no headroom beyond the product's own.
- * MUL_BELOW_1 doubles x first, so x has to stay below 2^30. Upstream did that for
- * vec[0..8] only; for the others it costs a bit of headroom, far above full scale.
+ * MUL_ABOVE_HALF does the same with n = 1. MUL_BELOW_1 doubles x instead, which
+ * costs a bit of headroom, so it is only for the inputs that upstream doubled too.
  */
 #define MUL_BELOW_1(x, c)     fxp_mul32_Q32((x) << 1, Qfmt_31(c))
 #define MUL_BELOW_HALF(x, c)  fxp_mul32_Q32((x), (int32)((c) * 4294967296.0))
+#define MUL_ABOVE_HALF(x, c)  ((x) + MUL_BELOW_HALF((x), (c) - 1.0))
 
 /*----------------------------------------------------------------------------
 ; EXTERNAL FUNCTION REFERENCES
@@ -155,66 +156,74 @@ void pvmp3_mdct_18(int32 vec[], int32 *history, const int32 *window)
     y = vec[17];
     y = ((y << 3) + y + (y << 1)) + MUL_BELOW_HALF(y, 0.46279281302667);
     even[0] = x + y;
-    x -= y;
-    odd[8] = MUL_BELOW_1(x, 0.50190991877167);
+    odd[8] = x - y;
 
     x = MUL_BELOW_1(vec[1], 0.50431448029008);
     y = vec[16];
     y = (y << 2) + MUL_BELOW_HALF(y, -0.16935121222980);
     even[1] = x + y;
-    x -= y;
-    odd[7] = MUL_BELOW_1(x, 0.51763809020504);
+    odd[7] = x - y;
 
     x = MUL_BELOW_1(vec[2], 0.51213975715725);
     y = vec[15];
     y = (y << 1) + MUL_BELOW_HALF(y, 0.31011315767265);
     even[2] = x + y;
-    x -= y;
-    odd[6] = MUL_BELOW_1(x, 0.55168895948125);
+    odd[6] = x - y;
 
     x = MUL_BELOW_1(vec[3], 0.52426456257041);
     y = vec[14];
     y = (y << 1) + MUL_BELOW_HALF(y, -0.33724523828848);
     even[3] = x + y;
-    x -= y;
-    odd[5] = MUL_BELOW_1(x, 0.61038729438073);
+    odd[5] = x - y;
 
     x = MUL_BELOW_1(vec[4], 0.54119610014620);
     y = vec[13];
     y = y + MUL_BELOW_HALF(y, 0.30656296487638);
     even[4] = x + y;
-    x -= y;
-    odd[4] = MUL_BELOW_1(x, 0.70710678118655);
+    odd[4] = x - y;
 
     x = MUL_BELOW_1(vec[5], 0.56369097343317);
     y = vec[12];
     y = y + MUL_BELOW_HALF(y, 0.08284028510010);
     even[5] = x + y;
-    x -= y;
-    odd[3] = MUL_BELOW_1(x, 0.87172339781055);
+    odd[3] = x - y;
 
     x = MUL_BELOW_1(vec[6], 0.59284452371708);
     y = vec[11];
-    y = MUL_BELOW_1(y, 0.93057949835179);
+    y = MUL_ABOVE_HALF(y, 0.93057949835179);
     even[6] = x + y;
     x -= y;
     odd[2] = x + MUL_BELOW_HALF(x, 0.18310079157625);
 
     x = MUL_BELOW_1(vec[7], 0.63023620700513);
     y = vec[10];
-    y = MUL_BELOW_1(y, 0.82133981585229);
+    y = MUL_ABOVE_HALF(y, 0.82133981585229);
     even[7] = x + y;
     x -= y;
     odd[1] = (x << 1) + MUL_BELOW_HALF(x, -0.06814834742186);
 
     x = MUL_BELOW_1(vec[8], 0.67817085245463);
     y = vec[9];
-    y = MUL_BELOW_1(y, 0.74009361646113);
+    y = MUL_ABOVE_HALF(y, 0.74009361646113);
     even[8] = x + y;
     x -= y;
     odd[0] = ((x + (x << 1)) << 1) + MUL_BELOW_HALF(x, -0.26314337716507);
 
     pvmp3_dct_9(even);
+
+    /* here and not above, where they would need more registers than Xtensa has */
+    x = odd[8];
+    odd[8] = MUL_ABOVE_HALF(x, 0.50190991877167);
+    x = odd[7];
+    odd[7] = MUL_ABOVE_HALF(x, 0.51763809020504);
+    x = odd[6];
+    odd[6] = MUL_ABOVE_HALF(x, 0.55168895948125);
+    x = odd[5];
+    odd[5] = MUL_ABOVE_HALF(x, 0.61038729438073);
+    x = odd[4];
+    odd[4] = MUL_ABOVE_HALF(x, 0.70710678118655);
+    x = odd[3];
+    odd[3] = MUL_ABOVE_HALF(x, 0.87172339781055);
     pvmp3_dct_9(odd);
 
     /* terms 2k are even[k]; terms 1, 3, .. 17 are o0-o1, o2-o1, o2-o3, .. o8 */

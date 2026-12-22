@@ -306,11 +306,11 @@ with the first six doubled and some of the signs folded in.
 Rewritten with the same algorithm. Every product is now one Q32 product. Upstream
 needed Q27 and Q28 (64-bit) products for the factors above 1; such a factor is
 split into an integer, applied with shifts and adds, and a fraction below 0.5,
-which needs no more headroom than its own result. A factor below 1 multiplies the
-doubled input, as upstream did for half of them; for the rest this costs a bit of
-headroom, at levels far above full scale. The transform works in a local buffer
-and uses each sum where it is computed; upstream reordered the terms in place and
-stored the unwindowed overlap before loading it back.
+which needs no more headroom than its own result. So are the factors between 0.5
+and 1 that upstream applied at full width; the others multiply the doubled input,
+as upstream did. The headroom is upstream's. The transform works in a local
+buffer and uses each sum where it is computed; upstream reordered the terms in
+place and stored the unwindowed overlap before loading it back.
 
 ### `pvmp3_dct_6.cpp`
 
