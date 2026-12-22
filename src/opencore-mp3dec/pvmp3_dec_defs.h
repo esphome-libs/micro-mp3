@@ -65,7 +65,8 @@
 //   1. 4608 is the biggest decoded PCM *output* size (1152 samples * 2ch * 2B),
 //      not a compressed MP3 frame. The biggest compressed Layer III frame is
 //      1441 bytes (MPEG1, 320 kbps, 32 kHz, padded). (Layer II frames reach
-//      1729 bytes but never use the reservoir; see pvmp3_layer12.cpp.)
+//      1729 bytes; they have no main data, but are unpacked into this buffer,
+//      one at a time. See pvmp3_layer12.cpp.)
 //   2. BUFSIZE isn't sized for one frame in the first place. It's the size of
 //      the bit reservoir ring buffer (mainDataBuffer[BUFSIZE]), which has to
 //      hold the current frame's main data PLUS up to 511 bytes of prior

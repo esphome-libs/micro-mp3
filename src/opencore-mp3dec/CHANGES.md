@@ -438,6 +438,14 @@ here as `static inline`, previously out-of-line in the now-removed
 `pvmp3_getbits.cpp`. They are small leaf functions; inlining folds the shift
 amounts from the constant `neededBits`. Decoded output is unchanged. `get1bit` is
 gone: only the Huffman decoder used it, and that has its own reader now.
+`window_peek()`, the 32-bit window that reader and the Layer I and II decoder
+share, lives here too.
+
+### `pvmp3_crc.cpp`
+
+`calculate_crc()` XORs the data into a register at once and then divides bit by
+bit in a local variable. Upstream compared each data bit with the CRC's top bit
+and updated the CRC through the pointer. The result is the same.
 
 ### `pvmp3_audio_type_defs.h`, `mp3_mem_funcs.h`
 
@@ -465,26 +473,39 @@ Neither layer has Huffman coding, a bit reservoir or an MDCT: decoding is bit
 allocation, scalefactors and requantization, then the same polyphase synthesis
 Layer III uses. The new code writes subband samples into `work_buf_int32` in
 the layout the Layer III IMDCT leaves (`[sb * 18 + t]`), so the equalizer and
-the resumable synthesis are shared unchanged:
+the resumable synthesis are shared:
 
 - A Layer II frame (1152 samples per channel, MPEG-1 and LSF alike) is two
   18-step blocks, handled exactly like an MPEG-1 Layer III frame's two
   granules: the first block is equalized into `circ_buffer` during decode, the
   second waits in `work_buf_int32`.
-- A Layer I frame (384 samples) is one block of 12 steps. The equalizer still
-  fills all 18 step slots; the 12 real steps land in the slots next to the
-  history, and the rest are never read.
+- A Layer I frame (384 samples) is one block of 12 steps, which land in the step
+  slots next to the history; the other six slots are neither written nor read.
+
+A frame's bit allocation does not change within it, so one subband's codes lie
+at a constant bit distance from one granule (Layer I: time step) to the next.
+The samples are therefore decoded one subband and channel at a time, not in
+bitstream order: everything that depends on the subband is set up once per
+block, and the output runs along consecutive words. For this the frame is first
+copied, as 32-bit words, into the Layer III bit reservoir (`frameWords` in
+`tmp3dec_file`, a union with `mainDataBuffer`); see below for the main data in
+it. Layer II has one loop for each way three codes can lie in the bitstream:
+grouped in one codeword, or separate with all three or only two in one 32-bit
+window.
 
 Requantization: an n-level code k is the value `(2k - (n - 1)) / n`, times a
-scalefactor `2^(1 - i/3)`. The integer level `2k - (n - 1)` comes from the
-bitstream. The factor scalefactor / n is formed once per subband and
-scalefactor part, from a Q31 mantissa of `2^(-(i % 3)/3)` and a Q32 reciprocal
-of n, and kept as a 31-bit multiplier and a shift. Each sample is then one
-32 x 32 -> 64-bit multiply and a rounding shift into the filterbank's input
-format (1.0 = 2^24). This is a fixed-point approximation, about 1/512 of a PCM
-LSB from exact; the ISO vectors land at 104.8-111.0 dB PSNR with a 1 LSB peak
-error. Scalefactor index 63, which the standard leaves undefined, extends the
-series (2^-20, silence).
+scalefactor `2^(1 - i/3)`. It is computed as `k * 2^-32 * mul + bias`, with the
+code as a 32-bit fraction, so each sample is the high word of one 32 x 32-bit
+product and an add. An ungrouped code is such a fraction where it lies, at the
+top of a bit window; a grouped codeword is split with multiplications by a
+32-bit reciprocal of n instead of divisions. `mul` and `bias` are formed once
+per subband and scalefactor, from a Q31 mantissa of `2^(-(i % 3)/3)` and a Q32
+reciprocal of n, in the filterbank's input format (1.0 = 2^24). The product is
+truncated, half a unit low on average; `bias` is half a unit high to match. This
+is a fixed-point approximation, within about 1/360 of a PCM LSB of exact; the ISO
+vectors land at 105.1 dB PSNR or better with a 1 LSB peak error. Scalefactor
+index 63, which the standard leaves undefined, extends the series (2^-20,
+silence).
 
 Codes outside a quantizer's n levels are illegal: an all-ones code, or a
 grouped codeword above `n^3 - 1`, whose third code can reach 12 for the
@@ -493,22 +514,22 @@ below 2.0 in magnitude. Unclamped, a crafted stream reached 3.56 and overflowed
 int32 in the synthesis DCT, whose worst intermediate has a gain of about 50.7
 over its inputs (overflow from about 2.52 with the worst sign pattern).
 
-A frame is read in place from the input with a bounded bit reader that never
-reads past the frame. The frame must be complete before anything after the
-header, CRC word included, is read. A frame whose fields need more bits than
-it holds (over-allocation), or a Layer I frame with the forbidden allocation
-15, is dropped: `SIDE_INFO_ERROR` (reported as `MP3_DECODE_ERROR`), nothing
-output, and the filterbank history cleared. When `crcEnabled` is set, a CRC
-mismatch (Layer I: header and bit allocation; Layer II: header, bit allocation
-and scalefactor selection) silences the frame and clears the history, as the
-Layer III path does. Ancillary data, and any MPEG-2 multichannel extension in
-it, is skipped, so a multichannel Layer II stream decodes as its
-backward-compatible stereo mix.
+The frame must be complete before anything after the header, CRC word included,
+is read. Reading stays inside the buffer the frame is copied to, and the
+fields' total length is compared with the frame's before any sample is decoded.
+A frame whose fields need more bits than it holds (over-allocation), or a Layer
+I frame with the forbidden allocation 15, is dropped: `SIDE_INFO_ERROR`
+(reported as `MP3_DECODE_ERROR`), nothing output, and the filterbank history
+cleared. When `crcEnabled` is set, a CRC mismatch (Layer I: header and bit
+allocation; Layer II: header, bit allocation and scalefactor selection)
+silences the frame and clears the history, as the Layer III path does.
+Ancillary data, and any MPEG-2 multichannel extension in it, is skipped, so a
+multichannel Layer II stream decodes as its backward-compatible stereo mix.
 
 ### Layer I and II support in existing files
 
 `pvmp3_framedecoder.cpp`, `pvmp3_poly_phase_synthesis.cpp` / `.h`,
-`s_tmp3dec_file.h`:
+`pvmp3_equalizer.cpp` / `.h`, `s_tmp3dec_file.h`:
 
 - `pvmp3_framedecoder()` rejects unsupported layers right after the header
   (layers 1-3 are decoded; MPEG 2.5: layer 3 only), so upstream's final
@@ -520,10 +541,15 @@ backward-compatible stereo mix.
   The pending output is described by a new `synthBlockSteps` (18, or 12 for
   Layer I) alongside `synthGranulesLeft` (now counting blocks);
   `pvmp3_resetDecoder()` sets it to 18.
-- Layer I and II frames leave the Layer III bit reservoir and IMDCT overlap
-  untouched. In a stream that switches from Layer III to Layer I or II and
-  back, the first Layer III frame continues from that state, as across any
-  Layer III splice; memory safety does not depend on it.
+- Layer I and II frames leave the IMDCT overlap, the reservoir's position and
+  the last 512 bytes written to it as they were; the last are held in
+  `Scratch_mem` while the frame occupies the reservoir. A Layer III frame refers
+  to at most 511 bytes of earlier main data, so in a stream that switches from
+  Layer III to Layer I or II and back, the first Layer III frame continues from
+  that state, as across any Layer III splice; memory safety does not depend on
+  it.
+- `pvmp3_equalizer()` and `pvmp3_poly_phase_synthesis_start()` take the block's
+  step count and copy only that many steps.
 - `pvmp3_synthesize()` uses `synthBlockSteps` in place of the constant
   `FILTERBANK_BANDS`.
 - `pvmp3_poly_phase_synthesis_finish()` takes the block's step count and keeps

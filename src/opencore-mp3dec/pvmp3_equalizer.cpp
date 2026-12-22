@@ -341,7 +341,8 @@ const int32 equalizerTbl[8][SUBBANDS_NUMBER] =
 
 void pvmp3_equalizer(int32 *circ_buffer,
                      e_equalization equalizerType,
-                     int32 *work_buff)
+                     int32 *work_buff,
+                     int32 steps)
 {
 
     if (equalizerType == flat)
@@ -349,8 +350,9 @@ void pvmp3_equalizer(int32 *circ_buffer,
         /*
          * microMP3 CHANGE: transpose six time slots at a time, the most whose
          * destinations (32 words apart) one base register reaches on Xtensa.
+         * steps is 18, or 12 for a Layer I block.
          */
-        for (int32 slot = 0; slot < FILTERBANK_BANDS; slot += 6)
+        for (int32 slot = 0; slot < steps; slot += 6)
         {
             int32 *out = &circ_buffer[544 - ((slot + 5)<<5)];
 
@@ -369,7 +371,7 @@ void pvmp3_equalizer(int32 *circ_buffer,
         const int32 *pt_equalizer = equalizerTbl[equalizerType&7];
 
 
-        for (int32 band = 0; band < FILTERBANK_BANDS; band += 2)
+        for (int32 band = 0; band < steps; band += 2)
         {
             int32 *inData = &circ_buffer[544 - (band<<5)];
 

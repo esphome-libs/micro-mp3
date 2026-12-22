@@ -104,6 +104,7 @@ if(MICRO_MP3_LAYER12)
     list(APPEND DECODER_TESTS
         layer1_synthetic
         layer_change
+        layer3_resumes
         layer2_synthetic
         layer2_extreme_codes
         layer12_confirmation

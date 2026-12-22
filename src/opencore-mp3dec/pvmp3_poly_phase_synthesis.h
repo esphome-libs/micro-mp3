@@ -86,9 +86,13 @@ extern "C"
 {
 #endif
 
-    /* Equalizer: copy the granule from work_buf_int32 into circ_buffer */
+    /*
+     * Equalizer: copy the block's steps (18, or 12 for Layer I) from
+     * work_buf_int32 into circ_buffer
+     */
     void pvmp3_poly_phase_synthesis_start(tmp3dec_chan   *pChVars,
-                                          e_equalization equalizerType);
+                                          e_equalization equalizerType,
+                                          int32          blockSteps);
 
     /*
      * Synthesize time steps [first, last) of the granule (0 <= first <= last <=

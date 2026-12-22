@@ -183,6 +183,23 @@ MP3_GETBITS_INLINE uint32 getUpTo17bits(tmp3Bits *ptBitStream,
     return (uint32)(returnValue >> (24 - neededBits));
 }
 
+/*
+ * microMP3 ADDITION: 32 bits of a stream held in 32-bit words, first bit on
+ * top: bits pos.. of hi, then the first ones of lo. Only the low five bits of
+ * pos count, which the shift instructions take care of on Xtensa and RISC-V.
+ * Used by the Huffman and the Layer I and II decoders.
+ */
+MP3_GETBITS_INLINE uint32 window_peek(uint32 hi, uint32 lo, uint32 pos)
+{
+#if defined(__XTENSA__)
+    uint32 w;
+    __asm__("ssl %3\n\tsrc %0, %1, %2" : "=r"(w) : "r"(hi), "r"(lo), "r"(pos));
+    return w;
+#else
+    return (hi << (pos & 31)) | ((lo >> 1) >> (~pos & 31));
+#endif
+}
+
 /*----------------------------------------------------------------------------
 ; GLOBAL FUNCTION DEFINITIONS
 ; Function Prototype declaration
