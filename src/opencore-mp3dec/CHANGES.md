@@ -570,16 +570,15 @@ cores with `MULSH`, `CLAMPS`, zero-overhead loops and the density option
 (ESP32, ESP32-S3), a hand-scheduled assembly version of `pvmp3_polyphase_filter_window()` replaces
 the C one; the header decides, and `pvmp3_polyphase_filter_window.cpp` compiles
 its C body only when the assembly does not build (every other target, including
-the ESP32-S2, which has no loop option). ESP32 builds with
-`CONFIG_SPIRAM_CACHE_WORKAROUND` (PSRAM on chips before revision 3) get both:
-ESP-IDF compiles them with `-mfix-esp32-psram-cache-issue` so GCC fences stores
-that may hit PSRAM, which hand-written assembly cannot get, so there the assembly
-is named `pvmp3_polyphase_filter_window_xtensa()` and
-`pvmp3_polyphase_filter_window()` runs it only when the output buffer and the
-stack are both in internal RAM, and the C version otherwise. That check uses
-`esp_memory_utils.h`, new in ESP-IDF 5.0, so the file stops an older ESP-IDF
-with the same `#error` as `mp3_decoder.cpp` instead of a missing header. Defining
-`MICRO_MP3_NO_ASM` for every language forces the C version.
+the ESP32-S2, which has no loop option). Defining `MICRO_MP3_NO_ASM` for every
+language forces the C version.
+
+ESP32s before revision 3 can lose a store to PSRAM. In builds that support them
+(`CONFIG_SPIRAM_CACHE_WORKAROUND`), ESP-IDF compiles C and C++ with
+`-mfix-esp32-psram-cache-issue`, so GCC fences such stores, but nothing does that
+for hand-written assembly. The assembly therefore has a `STORE_BARRIER` after
+every store, a `MEMW` in those builds and nothing in all others. The C version
+is no safer: GCC protects its output stores with the same `MEMW`.
 
 The arithmetic is the C version's: each product is `MULSH` (the high word of
 the 64-bit product, as `fxp_mac32_Q32()` computes it), the sums are int32
@@ -594,7 +593,9 @@ waits on a load or a multiply. On an ESP32-S3 at 240 MHz the window drops from
 2395 to 1794 cycles per call, and decoding a 30 s 48 kHz stereo clip is 8% to
 12% faster (320 kbps to 64 kbps). The host tests never build it; CI runs
 `tests/xtensa_window` under QEMU (ESP32, ESP32-S3, and ESP32 with the PSRAM
-workaround), which checks it against the C version.
+workaround), which checks it against the C version. QEMU does not emulate the
+PSRAM bug, so for the workaround build it also checks in the disassembly that a
+`MEMW` follows every store.
 
 ### `symbol_prefix.h`: `mmp3_` symbol prefix
 
