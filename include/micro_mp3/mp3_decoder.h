@@ -616,7 +616,8 @@ private:
     /// after two at a header of another format or bitrate that its own next
     /// header bears out (new_stream_follows()). A Layer III frame too long for
     /// the buffer to hold two passes after one if both frames' side
-    /// information fits together; a Layer I or II frame that long never
+    /// information fits together, once the buffer is full or the input ends
+    /// with the second frame whole; a Layer I or II frame that long never
     /// passes. Once a header-like pattern was rejected, which marks junk, none
     /// of these shorter runs do. A candidate whose second frame holds a header
     /// of the stream too is several frames taken for one, and one whose first
@@ -626,7 +627,8 @@ private:
     /// does for a frame of known length.
     ///
     /// For the same `input_ended`, more bytes only decide a NEED_MORE, never
-    /// change a decided result.
+    /// change a decided result (but for a run accepted at the end of the input,
+    /// when more bytes show it is none).
     ///
     /// @param data The frame, starting with its free-format header
     /// @param len Bytes available at data
@@ -680,10 +682,13 @@ private:
     /// Behind a free-format header that may turn out to be junk, looks for
     /// what the decoder would take next if it were: the first standard header
     /// not contradicted by the bytes after its frame, once they confirm it
-    /// (confirms_frame()), or before the probe an ID3v2 tag, or on a call with
+    /// (confirms_frame()), a whole frame of the current stream (which needs no
+    /// confirmation), or before the probe an ID3v2 tag, or on a call with
     /// no input a Layer III frame that ends the input. So ordinary streams start
     /// as soon as in a build without free format. Free-format streams hold a
-    /// confirmed standard frame by chance hardly ever.
+    /// confirmed standard frame by chance hardly ever. Where one follows a
+    /// standard stream of the same format, a chance header of that format can be
+    /// taken before the free-format length is known, as without free format.
     ///
     /// @param data The bytes from the free-format header on
     /// @param len Bytes at data
@@ -1002,7 +1007,7 @@ private:
     FreeTrust free_trust_{FreeTrust::CONFIRMED};
     bool end_trim_active_{false};          // True when the Xing frame count armed end trimming
     Mp3Equalizer equalizer_{MP3_EQ_FLAT};  // Equalizer preset (applied per-frame during decode)
-    bool free_stream_{false};              // The last frame was free format
+    bool free_stream_{false};              // The current stream is free format
     bool initialized_{false};              // True after decoder memory is allocated and set up
     uint8_t output_channels_{0};  // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
     uint8_t pending_steps_{0};    // 32-frame synthesis time steps not yet output

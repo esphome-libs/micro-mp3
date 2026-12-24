@@ -121,11 +121,13 @@ this section's code folds away:
   length without the padding slot, rounded to the nearest kbps, by the new
   `pvmp3_free_format_bitrate()` in `pvmp3_decode_header.cpp`.
 - Layers I and II: `pvmp3_layer12_frame_length()` returns `free_frame_length`
-  for a free-format frame, and the Layer II allocation table, chosen by the
-  bitrate per channel (ISO/IEC 11172-3 Table B.2), uses the bitrate the length
-  gives. The free-format Layer II conformance vector decodes at 105.6 dB with
-  the table so chosen (its CRCs are stale, so it is checked with the CRC off;
-  see `tests/conformance/`).
+  for a free-format frame. The Layer II bit allocation table (ISO/IEC 11172-3
+  Table B.2), which otherwise follows the bitrate per channel, is always the
+  high-rate one in MPEG-1 free format: B.2a at 48 kHz, B.2b at 44.1 and 32 kHz.
+  TwoLAME writes it so, and libmad and minimp3 read it so. The free-format
+  Layer II conformance vector decodes at 105.6 dB (its CRCs are stale, so it is
+  checked with the CRC off; see `tests/conformance/`), but its bitrate selects
+  the same table either way.
 
 `BUFSIZE` is 4096 in such a build (see `pvmp3_dec_defs.h` below): the wrapper
 measures Layer III frames of up to 2882 bytes, enough for 640 kbps at 32 kHz. The bitrate

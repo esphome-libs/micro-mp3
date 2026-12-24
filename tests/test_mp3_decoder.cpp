@@ -471,11 +471,13 @@ static std::vector<uint8_t> make_layer1_stream(int channels, size_t frames, bool
 // per-channel rate is 96 kbps stereo, 192 mono). Each coded subband uses the
 // 15-level class (4-bit samples, not grouped): allocation 3 in subbands 0-2
 // (row 5), allocation 5 in subbands 3-10 (row 4). One scalefactor per subband
-// (scfsi 2).
-static std::vector<uint8_t> make_layer2_stream(int channels, size_t frames, bool crc = false) {
-    static const int NBAL[27] = {4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3,
-                                 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2};
-    const int sblimit = 27;
+// (scfsi 2). At 44.1 kHz: table B.2b, which has 3 more subbands.
+static std::vector<uint8_t> make_layer2_stream(int channels, size_t frames, bool crc = false,
+                                               const SynthFormat& fmt = L2_MPEG1) {
+    static const int NBAL[30] = {4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3,
+                                 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2};
+    const bool is_48k = fmt.rate == 48000;
+    const int sblimit = is_48k ? 27 : 30;
     const int bound = (channels == 2) ? 4 : sblimit;
     int scf[2][32];
     synth_scalefactors(channels, scf);
@@ -485,14 +487,14 @@ static std::vector<uint8_t> make_layer2_stream(int channels, size_t frames, bool
     for (size_t f = 0; f < frames; f++) {
         const size_t start = out.size();
         BitWriter bw(out);
-        // Sync, MPEG1, Layer II (10), CRC or not; 192 kbps (index 10), 48 kHz,
+        // Sync, MPEG1, Layer II (10), CRC or not; 192 kbps (index 10), 48 or 44.1 kHz,
         // no padding; mono or joint stereo, mode_ext 0 (bound 4)
         bw.put(0x7FF, 11);
         bw.put(3, 2);
         bw.put(2, 2);
         bw.put(crc ? 0 : 1, 1);
         bw.put(10, 4);
-        bw.put(1, 2);
+        bw.put(is_48k ? 1 : 0, 2);
         bw.put(0, 2);
         bw.put(channels == 1 ? 3 : 1, 2);
         bw.put(0, 6);
@@ -553,7 +555,7 @@ static std::vector<uint8_t> make_layer2_stream(int channels, size_t frames, bool
                 }
             }
         }
-        out.resize(start + L2_MPEG1.frame_bytes, 0);
+        out.resize(start + fmt.frame_bytes, 0);
     }
     return out;
 }
@@ -1654,6 +1656,20 @@ static bool test_free_format() {
         }
     }
 
+    // Junk that looks like a free-format header of another format, before the
+    // last frame: the end of the input decides
+    {
+        std::vector<uint8_t> data = free_copy;
+        data.insert(data.begin() + static_cast<std::ptrdiff_t>(starts.back()), 44, 0x00);
+        put_free_pattern(data, starts.back(), 0xC4);
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            const FormatEvents ev = decode_format_events(data.data(), data.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.changed_events, 0);
+            CHECK_EQ(ev.samples, starts.size() * 1152);
+        }
+    }
+
     // Junk that looks like a standard frame of the stream's format is not
     // taken for one unless the header after it confirms it: here it would
     // swallow the real frame behind it
@@ -1762,6 +1778,65 @@ static bool test_free_format() {
                 CHECK_EQ(ev.ready_events, 0);
                 CHECK_EQ(ev.samples, 0);
             }
+        }
+    }
+
+    // Two whole frames are enough when the input buffer has no room for a third
+    // header: from 2917 bytes together, here silent frames of 1458 bytes,
+    // the first, the second or both with a padding byte
+    for (int padded = 0; padded < 4; padded++) {
+        std::vector<uint8_t> two;
+        for (int frame : {1, 2}) {
+            const bool pad = (padded & frame) != 0;
+            const size_t start = two.size();
+            two.resize(start + 1458 + (pad ? 1 : 0), 0x00);
+            put_free_pattern(two, start);
+            two[start + 2] = pad ? 0x02 : 0x00;
+        }
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97), static_cast<size_t>(1)}) {
+            const FormatEvents ev = decode_format_events(two.data(), two.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.samples, (padded == 0) ? 0 : 2 * 1152);
+        }
+        // Bytes after them that are no tag cost the last frame, not both
+        if (padded > 0) {
+            two.push_back(0x00);
+            CHECK_EQ(decode_format_events(two.data(), two.size(), SIZE_MAX).samples, 1152);
+        }
+    }
+
+    // A header-like pattern in the second frame, past the input buffer's length:
+    // seen only by a caller that offers more, it must not change the result
+    {
+        std::vector<uint8_t> data = read_file("sine_stereo_32000_free640.mp3");
+        CHECK(data.size() > 8 * 2880);
+        std::copy_n(data.begin(), 4, data.begin() + 2980);
+        CHECK(2980 > micro_mp3::MP3_INPUT_BUFFER_SIZE);
+        Mp3Decoder whole_dec;
+        const DecodeOutput whole = decode_stream(whole_dec, data.data(), data.size());
+        CHECK(!whole.errored);
+        CHECK_EQ(whole.pcm.size(), 32000U * 2);
+        Mp3Decoder dec;
+        CHECK(outputs_equal(decode_stream(dec, data.data(), data.size(), 1000), whole));
+    }
+
+    // After a change to a standard stream of another format, its Info frame is
+    // skipped and its only audio frame decodes like alone
+    {
+        const std::vector<uint8_t> file = read_file("sine_mono_44100.mp3");
+        const std::vector<size_t> mono_starts = frame_starts(file);
+        CHECK(mono_starts.size() > 2);
+        const std::vector<uint8_t> mono(file.begin(),
+                                        file.begin() + static_cast<std::ptrdiff_t>(mono_starts[2]));
+        std::vector<uint8_t> both = free_copy;
+        both.insert(both.end(), mono.begin(), mono.end());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            const size_t alone = decode_format_events(mono.data(), mono.size(), chunk).samples;
+            CHECK(alone > 0);
+            const FormatEvents ev = decode_format_events(both.data(), both.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.changed_events, 1);
+            CHECK_EQ(ev.samples, (starts.size() * 1152) + alone);
         }
     }
 
@@ -2170,6 +2245,24 @@ static bool test_free_format_patterns() {
             const std::vector<size_t> want = samples_by_chunk(zeros, chunk);
             CHECK_EQ(want.back(), 16 * 1152);
             CHECK_EQ(samples_by_chunk(pattern, chunk).back(), want.back());
+        }
+    }
+
+    // One before a frame of the stream that bytes other than a header follow:
+    // the frame needs no confirmation, mid-stream or at the end
+    for (size_t frame : {static_cast<size_t>(8), static_cast<size_t>(15)}) {
+        for (size_t trailing :
+             {static_cast<size_t>(1), static_cast<size_t>(5), static_cast<size_t>(40)}) {
+            std::vector<uint8_t> zeros = stream;
+            zeros.insert(zeros.begin() + static_cast<std::ptrdiff_t>(starts[frame + 1]), trailing,
+                         0x00);
+            zeros.insert(zeros.begin() + static_cast<std::ptrdiff_t>(starts[frame]), 44, 0x00);
+            std::vector<uint8_t> pattern = zeros;
+            put_free_pattern(pattern, starts[frame]);
+            for (size_t chunk : {SIZE_MAX / 2, static_cast<size_t>(97), static_cast<size_t>(1)}) {
+                CHECK_EQ(samples_by_chunk(zeros, chunk).back(), 16 * 1152);
+                CHECK_EQ(samples_by_chunk(pattern, chunk).back(), 16 * 1152);
+            }
         }
     }
 
@@ -2824,21 +2917,29 @@ static size_t layer2_frame_length_at(const uint8_t* data, size_t len) {
 
 // Free-format Layer I and II (bitrate index 0): a free-format copy of a stream
 // (every header's bitrate index set to 0, frames unchanged) decodes exactly as
-// the original. The bitrate is measured from the frame length, and the Layer
-// II allocation table follows it, so the low-rate table B.2c of the 64 kbps
-// fixture is picked as from its header. The synthetic streams carry joint
-// stereo and, for Layer I, MPEG2 LSF.
+// the original. The bitrate is measured from the frame length, but the MPEG1
+// Layer II allocation table does not follow it: it is the high-rate one (B.2a
+// at 48 kHz, B.2b otherwise). The synthetic streams carry joint stereo and, for
+// Layer I, MPEG2 LSF.
 static bool test_layer12_free_format() {
     struct Case {
         std::string name;
         std::vector<uint8_t> data;
         size_t frame_bytes{0};  // 0: walk Layer II headers
         uint32_t bitrate{0};
+        size_t free_bytes{0};  // nonzero: cut each frame to this length (its tail is zeros)
     };
+    static constexpr SynthFormat L2_MPEG1_44100 = {44100, 626};  // 144 * 192000 / 44100
     std::vector<Case> cases;
     cases.push_back({"sine_stereo_44100_l2.mp2", read_file("sine_stereo_44100_l2.mp2"), 0, 192});
-    cases.push_back(
-        {"sine_stereo_44100_l2_64k.mp2", read_file("sine_stereo_44100_l2_64k.mp2"), 0, 64});
+    // The high-rate table at any frame length: 192 kbps frames cut to 288 bytes
+    // (up to 48 kbps per channel, where a standard header would select B.2c)
+    // decode the same
+    cases.push_back({"synthetic Layer II joint stereo, 96 kbps free format",
+                     make_layer2_stream(2, 30), L2_MPEG1.frame_bytes, 96, 288});
+    cases.push_back({"synthetic Layer II joint stereo, 88 kbps free format, 44.1 kHz",
+                     make_layer2_stream(2, 30, false, L2_MPEG1_44100), L2_MPEG1_44100.frame_bytes,
+                     88, 288});
     cases.push_back({"sine_mono_24000_l2.mp2", read_file("sine_mono_24000_l2.mp2"), 0, 48});
     cases.push_back(
         {"synthetic Layer II joint stereo", make_layer2_stream(2, 30), L2_MPEG1.frame_bytes, 192});
@@ -2850,15 +2951,22 @@ static bool test_layer12_free_format() {
                      L1_LSF.frame_bytes, 64});
     for (const Case& c : cases) {
         CHECK(!c.data.empty());
-        std::vector<uint8_t> free_copy = c.data;
+        std::vector<uint8_t> free_copy;
         size_t pos = 0;
         size_t frames = 0;
-        while (pos + 4 <= free_copy.size()) {
+        while (pos + 4 <= c.data.size()) {
             const size_t len = (c.frame_bytes > 0) ? c.frame_bytes
-                                                   : layer2_frame_length_at(free_copy.data() + pos,
-                                                                            free_copy.size() - pos);
+                                                   : layer2_frame_length_at(c.data.data() + pos,
+                                                                            c.data.size() - pos);
             CHECK(len > 0);
-            free_copy[pos + 2] &= 0x0F;
+            const size_t keep = (c.free_bytes > 0) ? c.free_bytes : len;
+            for (size_t i = keep; i < len; i++) {
+                CHECK_EQ(c.data[pos + i], 0);
+            }
+            const size_t first = free_copy.size();
+            free_copy.insert(free_copy.end(), c.data.begin() + static_cast<std::ptrdiff_t>(pos),
+                             c.data.begin() + static_cast<std::ptrdiff_t>(pos + keep));
+            free_copy[first + 2] &= 0x0F;
             pos += len;
             frames++;
         }

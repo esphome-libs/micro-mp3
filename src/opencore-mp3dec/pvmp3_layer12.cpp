@@ -243,17 +243,20 @@ static int32 l2_select_table(const mp3Header *info, int32 num_channels)
         return 4;
     }
 
-    /*
-     * The table follows the bitrate per channel. A free-format frame's bitrate
-     * is not in the bitrate table; it comes from the frame's length.
-     */
-    int32 rate = l12_bitrate[1][0][info->bitrate_index];
 #ifdef MICRO_MP3_FREE_FORMAT
+    /*
+     * Free format uses the high-rate table whatever its frame length gives
+     * (Table B.2a at 48 kHz, B.2b at 44.1 and 32 kHz), as TwoLAME writes it
+     * and libmad and minimp3 read it
+     */
     if (IS_FREE_FORMAT(info))
     {
-        rate = pvmp3_free_format_bitrate(info);
+        return (info->sampling_frequency == 1) ? 0 : 1;
     }
 #endif
+
+    /* The table follows the bitrate per channel */
+    int32 rate = l12_bitrate[1][0][info->bitrate_index];
     if (num_channels == 2)
     {
         rate >>= 1;
