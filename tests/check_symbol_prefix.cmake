@@ -16,11 +16,13 @@ set(prefixed 0)
 set(unprefixed "")
 foreach(line IN LISTS lines)
     if(line MATCHES ":$")
-        # Member header. Everything but the C++ wrapper is OpenCore.
-        if(line MATCHES "(^|[(/])mp3_decoder\\.cpp\\.o(bj)?\\)?:$")
-            set(in_opencore_object FALSE)
-        else()
-            set(in_opencore_object TRUE)
+        # Member header. OpenCore's objects are those built from its directory;
+        # the C++ wrapper's symbols are in a namespace and need no prefix.
+        set(in_opencore_object FALSE)
+        if(line MATCHES "([^/()]+)\\.o(bj)?\\)?:$")
+            if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../src/opencore-mp3dec/${CMAKE_MATCH_1}")
+                set(in_opencore_object TRUE)
+            endif()
         endif()
     elseif(in_opencore_object AND line MATCHES " [A-TV-Z] ([^ ]+)$")
         # Defined symbols only ("U" is left out). Mach-O adds a leading underscore.

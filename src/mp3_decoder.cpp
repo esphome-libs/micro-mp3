@@ -20,14 +20,17 @@
 // configured, e.g. under build systems that only add src/ to the search path.
 #include "../include/micro_mp3/mp3_decoder.h"
 
+#include "alloc.h"
+#include "frame_header.h"
+#include "free_format.h"
+#include "metadata_tags.h"
 #include "opencore-mp3dec/pvmp3_audio_type_defs.h"
-#include "opencore-mp3dec/pvmp3_crc.h"  // IWYU pragma: keep (calls are renamed by symbol_prefix.h)
 #include "opencore-mp3dec/pvmp3_dec_defs.h"
 #include "opencore-mp3dec/pvmp3_framedecoder.h"  // IWYU pragma: keep (calls are renamed by symbol_prefix.h)
 #include "opencore-mp3dec/pvmp3decoder_api.h"
+#include "vbr_header.h"
 
 #ifdef ESP_PLATFORM
-#include "esp_heap_caps.h"
 #include "esp_idf_version.h"
 
 // idf_component.yml requires ESP-IDF 5.0 for the Component Manager, but
@@ -38,8 +41,6 @@
 #if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR < 5
 #error "microMP3 requires ESP-IDF 5.0 or later (on Arduino, Arduino-ESP32 3.x)"
 #endif
-#else
-#include <cstdlib>
 #endif
 
 #include <algorithm>
@@ -55,40 +56,10 @@ static_assert(MP3_INPUT_BUFFER_SIZE + 4 <= BUFSIZE,
               "the input buffer must stay below pvmp3's BUFSIZE wrap modulus");
 
 // ============================================================================
-// Internal helpers (memory allocation, sync-word and tag detection)
+// Constants
 // ============================================================================
 
 namespace {
-
-void* mp3_malloc(size_t size) {
-#ifdef ESP_PLATFORM
-#if defined(MICRO_MP3_PREFER_PSRAM)
-    return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
-                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-#elif defined(MICRO_MP3_PREFER_INTERNAL)
-    return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
-                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#elif defined(MICRO_MP3_PSRAM_ONLY)
-    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#elif defined(MICRO_MP3_INTERNAL_ONLY)
-    return heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-#else
-    // Default: prefer PSRAM with fallback to internal RAM
-    return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
-                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-#endif
-#else
-    return malloc(size);
-#endif
-}
-
-void mp3_free(void* ptr) {
-#ifdef ESP_PLATFORM
-    heap_caps_free(ptr);
-#else
-    free(ptr);
-#endif
-}
 
 // One polyphase synthesis time step, in frames (one int16 sample per channel
 // each): the unit OpenCore synthesizes PCM in. A Layer III granule, and half a
@@ -103,417 +74,9 @@ constexpr size_t SAMPLES_PER_FRAME_LAYER1 = 384;
 constexpr size_t SAMPLES_PER_FRAME_HALF = 576;
 constexpr size_t SAMPLES_PER_FRAME_FULL = 1152;
 
-// Frame length is samples_per_frame / 8 bytes per (bits per second / Hz). A
-// Layer I frame counts in 4-byte slots: 384 / 8 / 4 = 12 slots per (bps / Hz).
-constexpr uint32_t LAYER1_SLOTS_PER_BPS_HZ = 12;
-constexpr uint32_t LAYER1_SLOT_BYTES = 4;
-constexpr uint32_t BYTES_PER_BPS_HZ_FULL = 144;  // 1152 samples
-constexpr uint32_t BYTES_PER_BPS_HZ_HALF = 72;   // 576 samples
-constexpr uint32_t BPS_PER_KBPS = 1000;
-
-// Layer I and II decoding, built in only with MICRO_MP3_LAYER12. Without it,
-// Layer I and II headers are rejected like any invalid header, and the code
-// that handles them folds away.
-#ifdef MICRO_MP3_LAYER12
-constexpr bool LAYER12_ENABLED = true;
-#else
-constexpr bool LAYER12_ENABLED = false;
-#endif
-
-// Free-format decoding (MICRO_MP3_FREE_FORMAT). Off, a header with bitrate
-// index 0 is invalid, so no Mp3FrameInfo ever has free_format set, and the code
-// for it folds away: the decoder behaves exactly as if it did not exist.
-#ifdef MICRO_MP3_FREE_FORMAT
-constexpr bool FREE_FORMAT_ENABLED = true;
-#else
-constexpr bool FREE_FORMAT_ENABLED = false;
-#endif
-
-// Bytes after a frame that confirm its header (see needs_confirmation())
-constexpr size_t FRAME_CONFIRM_BYTES = 4;
-
 // Stands in for a null input with input_len 0 ("no new bytes"), so the paths
 // that copy zero input bytes never pass a null pointer to memcpy.
 constexpr uint8_t NO_INPUT = 0;
-
-// MP3 frame sync word: 11 bits set. The first byte is all ones and the top
-// three bits of the second byte are ones.
-constexpr uint8_t MP3_SYNC_BYTE0 = 0xFF;
-constexpr uint8_t MP3_SYNC_BYTE1_MASK = 0xE0;
-
-// True when two consecutive bytes form a candidate MP3 frame sync pair.
-constexpr bool is_sync_pair(uint8_t byte0, uint8_t byte1) {
-    return byte0 == MP3_SYNC_BYTE0 && (byte1 & MP3_SYNC_BYTE1_MASK) == MP3_SYNC_BYTE1_MASK;
-}
-
-// True when two headers describe the same stream format: layer, MPEG version,
-// sample rate and channel count. Bitrate and frame length may differ.
-constexpr bool same_format(const Mp3FrameInfo& a, const Mp3FrameInfo& b) {
-    return a.layer == b.layer && a.version == b.version && a.sample_rate == b.sample_rate &&
-           a.channels == b.channels;
-}
-
-// Bitrate tables (kbps) by bitrate index, 1-14 (0 is free format, 15 invalid)
-// NOLINTBEGIN(readability-magic-numbers)
-constexpr uint16_t K_BITRATES_MPEG1_L1[15] = {0,   32,  64,  96,  128, 160, 192, 224,
-                                              256, 288, 320, 352, 384, 416, 448};
-constexpr uint16_t K_BITRATES_MPEG1_L2[15] = {0,   32,  48,  56,  64,  80,  96, 112,
-                                              128, 160, 192, 224, 256, 320, 384};
-constexpr uint16_t K_BITRATES_MPEG1_L3[15] = {0,   32,  40,  48,  56,  64,  80, 96,
-                                              112, 128, 160, 192, 224, 256, 320};
-constexpr uint16_t K_BITRATES_MPEG2_L1[15] = {0,   32,  48,  56,  64,  80,  96, 112,
-                                              128, 144, 160, 176, 192, 224, 256};
-// MPEG2 and MPEG2.5 Layers II and III
-constexpr uint16_t K_BITRATES_MPEG2[15] = {0,  8,  16, 24,  32,  40,  48, 56,
-                                           64, 80, 96, 112, 128, 144, 160};
-// NOLINTEND(readability-magic-numbers)
-
-// Highest standard bitrate index
-constexpr uint8_t BITRATE_INDEX_MAX = 14;
-
-// The bitrate table for a header's layer and MPEG version
-const uint16_t* bitrate_table(uint8_t layer, Mp3Version version) {
-    if (version == MP3_MPEG1) {
-        return (layer == 1) ? K_BITRATES_MPEG1_L1
-                            : ((layer == 2) ? K_BITRATES_MPEG1_L2 : K_BITRATES_MPEG1_L3);
-    }
-    return (layer == 1) ? K_BITRATES_MPEG2_L1 : K_BITRATES_MPEG2;
-}
-
-// Bytes per (bit/s per Hz) of bitrate in a frame of this layer and MPEG
-// version: samples_per_frame / 8 (a Layer I frame counts 4-byte slots, so 12
-// slots of 4 bytes)
-uint32_t frame_bytes_per_bps_hz(const Mp3FrameInfo& info) {
-    if (info.layer == 1) {
-        return LAYER1_SLOTS_PER_BPS_HZ * LAYER1_SLOT_BYTES;
-    }
-    return (info.version == MP3_MPEG1 || info.layer == 2) ? BYTES_PER_BPS_HZ_FULL
-                                                          : BYTES_PER_BPS_HZ_HALF;
-}
-
-// Length in bytes, without padding, of a frame of this layer, MPEG version and
-// sample rate at a bitrate in kbps. A Layer I frame is a whole number of 4-byte
-// slots.
-size_t frame_bytes_unpadded(const Mp3FrameInfo& info, uint32_t bitrate_kbps) {
-    const uint32_t bps = bitrate_kbps * BPS_PER_KBPS;
-    if (info.layer == 1) {
-        return static_cast<size_t>((LAYER1_SLOTS_PER_BPS_HZ * bps) / info.sample_rate) *
-               LAYER1_SLOT_BYTES;
-    }
-    return static_cast<size_t>((frame_bytes_per_bps_hz(info) * bps) / info.sample_rate);
-}
-
-// Bitrate in kbps, rounded to the nearest, of a free-format frame whose length
-// without padding is `bytes`. pvmp3_free_format_bitrate() reports the same.
-uint32_t free_format_bitrate(const Mp3FrameInfo& info, size_t bytes) {
-    const uint32_t den = frame_bytes_per_bps_hz(info) * BPS_PER_KBPS;
-    return static_cast<uint32_t>((bytes * info.sample_rate + (den / 2)) / den);
-}
-
-// True when the 4 bytes at `next` are a free-format header that continues the
-// free-format stream whose header is at `header`: the same MPEG version, layer
-// and protection bit (byte 1), bitrate index 0 and sample rate (the top 6 bits
-// of byte 2), and channel count (mono or not). Padding, the private bit, the
-// stereo mode and the rest may change from frame to frame.
-bool continues_free_format(const uint8_t* header, const uint8_t* next) {
-    // NOLINTBEGIN(readability-magic-numbers)
-    constexpr uint8_t RATE_MASK = 0xFC;  // bitrate index and sample rate index
-    const bool mono = (header[3] >> 6) == 0x03;
-    const bool next_mono = (next[3] >> 6) == 0x03;
-    return next[0] == MP3_SYNC_BYTE0 && next[1] == header[1] &&
-           (next[2] & RATE_MASK) == (header[2] & RATE_MASK) && mono == next_mono;
-    // NOLINTEND(readability-magic-numbers)
-}
-
-// Bytes measure_free_frame() looks through for the end of a free-format frame:
-// the whole input buffer
-constexpr size_t FREE_SEARCH_BYTES = MP3_INPUT_BUFFER_SIZE;
-
-// Highest free-format Layer III bitrate looked for, in kbps: the highest that
-// lame writes. (Layers I and II end at their highest standard bitrate.)
-constexpr uint32_t FREE_BITRATE_MAX = 640;
-
-// Gaps (frame ends on a header) that measure_free_frame() asks for
-constexpr size_t FREE_GAPS = 4;
-
-// Layer III side information bytes, by MPEG1 or not and mono or not
-// NOLINTBEGIN(readability-magic-numbers)
-constexpr size_t SIDE_INFO_MPEG1_MONO = 17;
-constexpr size_t SIDE_INFO_MPEG1_STEREO = 32;
-constexpr size_t SIDE_INFO_LSF_MONO = 9;
-constexpr size_t SIDE_INFO_LSF_STEREO = 17;
-// NOLINTEND(readability-magic-numbers)
-
-constexpr size_t FRAME_CRC_BYTES = 2;
-
-// Bytes of a Layer III frame up to the end of its side information
-size_t layer3_header_bytes(const Mp3FrameInfo& info, const uint8_t* header) {
-    const size_t bytes = 4 + (((header[1] & 0x01) == 0) ? FRAME_CRC_BYTES : 0);
-    if (info.version == MP3_MPEG1) {
-        return bytes + ((info.channels == 1) ? SIDE_INFO_MPEG1_MONO : SIDE_INFO_MPEG1_STEREO);
-    }
-    return bytes + ((info.channels == 1) ? SIDE_INFO_LSF_MONO : SIDE_INFO_LSF_STEREO);
-}
-
-// The most layer3_header_bytes() returns
-constexpr size_t LAYER3_HEADER_BYTES_MAX = 4 + FRAME_CRC_BYTES + SIDE_INFO_MPEG1_STEREO;
-
-// What a Layer III frame's side information says about its main data
-struct SideInfoSummary {
-    bool valid;           // False for values no encoder writes
-    uint32_t main_begin;  // Bytes its main data starts before the frame (main_data_begin)
-    uint32_t main_bits;   // Length of its main data in bits
-};
-
-// Read the side information of a Layer III frame of which at least
-// layer3_header_bytes() are there. Junk that looks like a header seldom has
-// valid side information: big_values above 288, a switched window with the
-// normal block type, the reserved emphasis or a wrong CRC give it away.
-SideInfoSummary read_side_info(const uint8_t* frame, const Mp3FrameInfo& info) {
-    // NOLINTBEGIN(readability-magic-numbers)
-    SideInfoSummary out = {false, 0, 0};
-    const size_t end = layer3_header_bytes(info, frame);
-    if ((frame[3] & 0x03) == 0x02) {
-        return out;
-    }
-    size_t pos = 4;  // Next byte
-    if ((frame[1] & 0x01) == 0) {
-        // The CRC covers the last two header bytes and the side information
-        const uint32_t sent = (static_cast<uint32_t>(frame[4]) << 8) | frame[5];
-        uint32 crc = 0xFFFF;
-        calculate_crc((static_cast<uint32_t>(frame[2]) << 8) | frame[3], 16, &crc);
-        pos += FRAME_CRC_BYTES;
-        for (size_t i = pos; i < end; i++) {
-            calculate_crc(frame[i], 8, &crc);
-        }
-        if (crc != sent) {
-            return out;
-        }
-    }
-
-    size_t bit = pos * 8;
-    // Up to 12 bits, which lie in at most 3 bytes, all before `end` + 1: the
-    // last field read ends well before the side information does
-    const auto get = [&](size_t n) {
-        const uint8_t* p = frame + (bit >> 3);
-        const uint32_t word = (static_cast<uint32_t>(p[0]) << 16) |
-                              (static_cast<uint32_t>(p[1]) << 8) | static_cast<uint32_t>(p[2]);
-        const uint32_t value = (word >> (24 - (bit & 7) - n)) & ((1U << n) - 1);
-        bit += n;
-        return value;
-    };
-    const bool mpeg1 = info.version == MP3_MPEG1;
-    const bool mono = info.channels == 1;
-    out.main_begin = get(mpeg1 ? 9 : 8);
-    // Private bits, and MPEG1's scalefactor selection (4 bits per channel)
-    bit += mpeg1 ? (mono ? 5 + 4 : 3 + 8) : (mono ? 1 : 2);
-    const size_t parts = static_cast<size_t>(mpeg1 ? 2 : 1) * info.channels;
-    for (size_t i = 0; i < parts; i++) {
-        out.main_bits += get(12);  // part2_3_length
-        if (get(9) > 288) {        // big_values
-            return out;
-        }
-        bit += 8 + (mpeg1 ? 4 : 9);  // global_gain, scalefac_compress
-        const bool window_switching = get(1) != 0;
-        if (window_switching && get(2) == 0) {  // block_type
-            return out;
-        }
-        // The rest of the 22 bits of block or table selection, and the last
-        // flags: MPEG1 has preflag as well
-        bit += static_cast<size_t>(window_switching ? 20 : 22) + (mpeg1 ? 3 : 2);
-    }
-    out.valid = true;
-    return out;
-    // NOLINTEND(readability-magic-numbers)
-}
-
-// Whether a Layer III frame of this length and the one after it, at `next`
-// with at least LAYER3_HEADER_BYTES_MAX bytes, are plainly of one free-format
-// stream, for a frame too long for the search to hold a third header: the
-// header fields an encoder keeps (stereo mode, copyright, original, emphasis)
-// agree, the second frame's side information is valid too, and the first's
-// main data ends before the second's starts. Without `silence_counts`, two
-// frames with no main data (digital silence, or zeros after a header-like
-// pattern) prove nothing.
-bool same_free_stream(const uint8_t* frame, const uint8_t* next, size_t length,
-                      const Mp3FrameInfo& info, bool silence_counts) {
-    constexpr uint8_t KEPT_FIELDS = 0xCF;  // All of byte 3 but the mode extension
-    if (((frame[3] ^ next[3]) & KEPT_FIELDS) != 0) {
-        return false;
-    }
-    const SideInfoSummary a = read_side_info(frame, info);
-    const SideInfoSummary b = read_side_info(next, info);
-    const size_t main_bytes = length - layer3_header_bytes(info, frame);
-    return a.valid && b.valid && (silence_counts || a.main_bits + b.main_bits > 0) &&
-           a.main_bits + (b.main_begin * 8) <= (a.main_begin + main_bytes) * 8;
-}
-
-// The shortest free-format frame measure_free_frame() considers, padding
-// included: one that holds its header, CRC word and (Layer III) side
-// information, and for Layers I and II a byte of bit allocation. Free format
-// has no lowest bitrate (lame writes down to 8 kbps), so the floor is
-// structural.
-size_t free_frame_floor(const Mp3FrameInfo& info, const uint8_t* header) {
-    if (info.layer == 3) {
-        return layer3_header_bytes(info, header) + info.padding;
-    }
-    size_t bytes = 4 + (((header[1] & 0x01) == 0) ? FRAME_CRC_BYTES : 0) + 1;
-    if (info.layer == 1) {
-        bytes = ((bytes + LAYER1_SLOT_BYTES - 1) / LAYER1_SLOT_BYTES) * LAYER1_SLOT_BYTES;
-    }
-    return bytes + info.padding;
-}
-
-// The longest one, padding included. A Layer III frame leaves room in the
-// search for the next frame's side information (same_free_stream()).
-size_t free_frame_ceiling(const Mp3FrameInfo& info) {
-    if (info.layer == 3) {
-        return std::min(frame_bytes_unpadded(info, FREE_BITRATE_MAX) + info.padding,
-                        FREE_SEARCH_BYTES - LAYER3_HEADER_BYTES_MAX);
-    }
-    return frame_bytes_unpadded(info, bitrate_table(info.layer, info.version)[BITRATE_INDEX_MAX]) +
-           info.padding;
-}
-
-// True when the 4 bytes at `next` start an ID3v1, ID3v2 or APE tag, which may
-// follow a stream's last frame
-bool starts_tag(const uint8_t* next) {
-    return (next[0] == 'T' && next[1] == 'A' && next[2] == 'G') ||
-           (next[0] == 'I' && next[1] == 'D' && next[2] == '3') ||
-           (next[0] == 'A' && next[1] == 'P' && next[2] == 'E' && next[3] == 'T');
-}
-
-// Whether the first n (0 to 3) bytes of a frame header or tag can be these
-bool could_start_frame_or_tag(const uint8_t* next, size_t n) {
-    if (n == 0) {
-        return true;
-    }
-    if (next[0] == 0xFF) {
-        return n < 2 || is_sync_pair(next[0], next[1]);
-    }
-    return std::memcmp(next, "TAG", n) == 0 || std::memcmp(next, "ID3", n) == 0 ||
-           std::memcmp(next, "APE", n) == 0;
-}
-
-// Whether a free-format frame of this length holds a header continuing its
-// stream (continues_free_format()): the stream's frames are shorter than that
-bool holds_continuing_header(const uint8_t* frame, size_t length) {
-    for (size_t off = 1; off + FRAME_CONFIRM_BYTES <= length; off++) {
-        if (continues_free_format(frame, frame + off)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether a free-format frame of this length is two or more frames of its stream:
-// a header continuing it divides it evenly, give or take padding slots. (One
-// anywhere else inside is chance: a few hours of audio hold some.)
-bool holds_several_frames(const uint8_t* frame, size_t length, size_t slot) {
-    for (size_t off = FRAME_CONFIRM_BYTES; off <= (length / 2) + slot; off++) {
-        if (off + FRAME_CONFIRM_BYTES <= length && continues_free_format(frame, frame + off)) {
-            const size_t count = (length + (off / 2)) / off;
-            const size_t whole = count * off;
-            if (std::max(whole, length) - std::min(whole, length) <= count * slot) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-// Whether the free-format stream whose header is at `data` goes on further along
-// with frames of `base` bytes (without padding): two headers continuing it are
-// that far apart. Then a frame that ends on no header was only damaged. With
-// `at_end`, a frame that ends exactly with the bytes counts too.
-bool resumes_with_length(const uint8_t* data, size_t len, size_t base, size_t slot, bool at_end) {
-    for (size_t off = FRAME_CONFIRM_BYTES; off + base <= len; off++) {
-        if (!continues_free_format(data, data + off)) {
-            continue;
-        }
-        // NOLINTNEXTLINE(readability-magic-numbers)
-        const size_t next = off + base + (((data[off + 2] & 0x02) != 0) ? slot : 0);
-        if ((at_end && next == len) ||
-            (next + FRAME_CONFIRM_BYTES <= len && continues_free_format(data, data + next))) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Largest tag accepted mid-stream (after the first frame was probed).
-// Leading ID3v2 tags keep the full 256 MB the syncsafe size field can
-// express, but a mid-stream magic match can also be desynced garbage whose
-// fabricated size would silently swallow real audio, so bound the damage.
-// Genuine mid-stream tags come from stream stitching and are small; even
-// album art fits easily.
-constexpr size_t MP3_MAX_MIDSTREAM_TAG_SIZE = static_cast<size_t>(16) * 1024 * 1024;
-
-// ID3v2: 10-byte header starting with "ID3".
-constexpr size_t MP3_ID3V2_HEADER_SIZE = 10;
-
-// ID3v1: fixed 128-byte trailer starting with "TAG".
-constexpr size_t MP3_ID3V1_TAG_SIZE = 128;
-constexpr size_t MP3_ID3V1_MAGIC_SIZE = 3;
-
-// APEv1/v2: 32-byte header/footer starting with "APETAGEX".
-constexpr size_t MP3_APE_BLOCK_SIZE = 32;
-constexpr size_t MP3_APE_MAGIC_SIZE = 8;
-constexpr uint8_t MP3_APE_MAGIC[MP3_APE_MAGIC_SIZE] = {'A', 'P', 'E', 'T', 'A', 'G', 'E', 'X'};
-
-// True if the first len bytes could begin an ID3v2 tag ("ID3" prefix).
-constexpr bool is_id3v2_prefix(const uint8_t* data, size_t len) {
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    return len >= 1 && data[0] == 0x49 && (len < 2 || data[1] == 0x44) &&
-           (len < 3 || data[2] == 0x33);  // NOLINT(readability-magic-numbers)
-}
-
-// True if the first len bytes could begin an ID3v1 trailer ("TAG" prefix).
-constexpr bool is_id3v1_prefix(const uint8_t* data, size_t len) {
-    return len >= 1 && data[0] == 'T' && (len < 2 || data[1] == 'A') && (len < 3 || data[2] == 'G');
-}
-
-// True if the first len bytes could begin an APE tag ("APETAGEX" prefix).
-constexpr bool is_ape_prefix(const uint8_t* data, size_t len) {
-    for (size_t i = 0; i < len && i < MP3_APE_MAGIC_SIZE; i++) {
-        if (data[i] != MP3_APE_MAGIC[i]) {
-            return false;
-        }
-    }
-    return len >= 1;
-}
-
-// Parse a 32-byte APE header/footer block and return the total bytes to skip
-// starting at the magic, or 0 if the block is not a plausible APE tag. The
-// declared tag size covers the items and footer but not the header, so a
-// header block (flags bit 29) skips 32 + size; a footer block encountered
-// while reading forward means the items already went by (headerless APEv1),
-// so only the 32 footer bytes remain to skip.
-size_t parse_ape_tag_size(const uint8_t* data, size_t len) {
-    if (len < MP3_APE_BLOCK_SIZE || !is_ape_prefix(data, MP3_APE_MAGIC_SIZE)) {
-        return 0;
-    }
-    // All multi-byte fields are little-endian.
-    // NOLINTBEGIN(readability-magic-numbers)
-    uint32_t version = static_cast<uint32_t>(data[8]) | (static_cast<uint32_t>(data[9]) << 8) |
-                       (static_cast<uint32_t>(data[10]) << 16) |
-                       (static_cast<uint32_t>(data[11]) << 24);
-    uint32_t size = static_cast<uint32_t>(data[12]) | (static_cast<uint32_t>(data[13]) << 8) |
-                    (static_cast<uint32_t>(data[14]) << 16) |
-                    (static_cast<uint32_t>(data[15]) << 24);
-    uint32_t flags = static_cast<uint32_t>(data[20]) | (static_cast<uint32_t>(data[21]) << 8) |
-                     (static_cast<uint32_t>(data[22]) << 16) |
-                     (static_cast<uint32_t>(data[23]) << 24);
-    if (version != 1000 && version != 2000) {
-        return 0;
-    }
-    if (size < MP3_APE_BLOCK_SIZE || size > MP3_MAX_MIDSTREAM_TAG_SIZE) {
-        return 0;
-    }
-    const bool is_header = (flags & 0x20000000U) != 0;
-    // NOLINTEND(readability-magic-numbers)
-    return is_header ? MP3_APE_BLOCK_SIZE + size : MP3_APE_BLOCK_SIZE;
-}
 
 }  // namespace
 
@@ -628,7 +191,7 @@ Mp3Result Mp3Decoder::decode_step(const uint8_t* input, size_t input_len, uint8_
                 bytes_consumed = input_len;
                 return MP3_NEED_MORE_DATA;
             }
-            size_t tag_size = Mp3Decoder::parse_id3v2_tag_size(input, input_len);
+            size_t tag_size = parse_id3v2_tag_size(input, input_len);
             if (tag_size > 0 && (!this->probe_done_ || tag_size <= MP3_MAX_MIDSTREAM_TAG_SIZE)) {
                 size_t skip = std::min(input_len, tag_size);
                 bytes_consumed = skip;
@@ -688,8 +251,7 @@ Mp3Result Mp3Decoder::decode_step(const uint8_t* input, size_t input_len, uint8_
         }
 
         this->pending_tag_ = PendingTag::NONE;
-        size_t tag_size =
-            Mp3Decoder::parse_id3v2_tag_size(this->input_buffer_, this->input_buffer_fill_);
+        size_t tag_size = parse_id3v2_tag_size(this->input_buffer_, this->input_buffer_fill_);
         if (tag_size > 0 && (!this->probe_done_ || tag_size <= MP3_MAX_MIDSTREAM_TAG_SIZE)) {
             // The 10-byte header spans previous + current input.
             // Remaining tag bytes = total - header bytes already consumed.
@@ -978,7 +540,7 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
     if (FREE_FORMAT_ENABLED && info.free_format && info.frame_length < 0) {
         if (this->input_buffer_fill_ == 0) {
             // Fast path
-            if (Mp3Decoder::measure_free_frame(input, input_len, input_len == 0, info) ==
+            if (measure_free_frame(input, input_len, input_len == 0, info) ==
                 FreeLength::NEED_MORE) {
                 this->hold_free_candidate(input, input_len, bytes_consumed);
                 return MP3_NEED_MORE_DATA;
@@ -1006,7 +568,7 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
                 bytes_consumed = input_len;
                 return MP3_NEED_MORE_DATA;
             }
-            if (!Mp3Decoder::confirms_frame(input + info.frame_length, info)) {
+            if (!confirms_frame(input + info.frame_length, info)) {
                 info.frame_length = -1;  // not confirmed: resync below
             }
         } else if (this->input_buffer_fill_ < need) {
@@ -1033,7 +595,7 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
             if (this->input_buffer_fill_ < static_cast<size_t>(info.frame_length)) {
                 return MP3_NEED_MORE_DATA;
             }
-        } else if (!Mp3Decoder::confirms_frame(this->input_buffer_ + info.frame_length, info)) {
+        } else if (!confirms_frame(this->input_buffer_ + info.frame_length, info)) {
             info.frame_length = -1;  // not confirmed: resync below
         }
     }
@@ -1078,134 +640,11 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
     return MP3_STREAM_INFO_READY;
 }
 
-Mp3FrameInfo Mp3Decoder::parse_mp3_frame_header(const uint8_t* data, size_t len) {
-    Mp3FrameInfo info = {0, 0, 0, 0, MP3_MPEG1, 3, 0, false};
-
-    // Need at least 4 bytes to extract the frame header
-    if (len < 4) {
-        return info;  // frame_length == 0 means need more data
-    }
-
-    // MP3 frame header bit layout:
-    //   AAAAAAAA AAABBCCD EEEEFFGH IIJJKLMM
-    //   A = 11-bit sync (all 1s)
-    //   B = version (00=MPEG2.5, 01=reserved, 10=MPEG2, 11=MPEG1)
-    //   C = layer (01=III, 10=II, 11=I)
-    //   D = protection (0=CRC, 1=no CRC)
-    //   E = bitrate index (4 bits)
-    //   F = sample rate index (2 bits)
-    //   G = padding (1 bit)
-    //   H = private (1 bit)
-    //   I = channel mode (00=stereo, 01=joint stereo, 10=dual channel, 11=mono)
-
-    // Check 11-bit sync word: first 8 bits must be 0xFF, next 3 bits must be 0b111
-    if (!is_sync_pair(data[0], data[1])) {
-        info.frame_length = -1;
-        return info;
-    }
-
-    // Extract version (bits 4-3 of byte 1)
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    uint8_t version_bits = (data[1] >> 3) & 0x03;
-
-    // 01 is reserved
-    if (version_bits == 0x01) {
-        info.frame_length = -1;
-        return info;
-    }
-
-    // Extract layer (bits 2-1 of byte 1): 01 = III, 10 = II, 11 = I, 00 reserved.
-    // MPEG2.5 defines Layer III only.
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    uint8_t layer_bits = (data[1] >> 1) & 0x03;
-    if (layer_bits == 0x00 || (layer_bits != 0x01 && (version_bits == 0x00 || !LAYER12_ENABLED))) {
-        info.frame_length = -1;
-        return info;  // Reserved layer, MPEG2.5 Layer I/II, or Layer I/II not built in
-    }
-    info.layer = static_cast<uint8_t>(4 - layer_bits);
-
-    // Extract bitrate index (bits 7-4 of byte 2). Index 0 is free format,
-    // handled below once the rest of the header is known.
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    uint8_t bitrate_index = (data[2] >> 4) & 0x0F;
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (bitrate_index == 0x0F || (!FREE_FORMAT_ENABLED && bitrate_index == 0)) {
-        info.frame_length = -1;
-        return info;  // Bad index
-    }
-
-    // Extract sample rate index (bits 3-2 of byte 2)
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    uint8_t samplerate_index = (data[2] >> 2) & 0x03;
-    if (samplerate_index == 0x03) {
-        info.frame_length = -1;
-        return info;  // Reserved
-    }
-
-    // Extract padding (bit 1 of byte 2). A Layer I padding slot is 4 bytes.
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (((data[2] >> 1) & 0x01) != 0) {
-        info.padding = (info.layer == 1) ? LAYER1_SLOT_BYTES : 1;
-    }
-
-    // Extract channel mode (bits 7-6 of byte 3): 11 = mono, everything else = 2 channels
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    uint8_t channel_mode = (data[3] >> 6) & 0x03;
-    info.channels = (channel_mode == 0x03) ? 1 : 2;
-
-    // Sample rate lookup tables (Hz)
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    static const uint16_t K_SAMPLE_RATES_MPEG1[3] = {44100, 48000, 32000};
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    static const uint16_t K_SAMPLE_RATES_MPEG2[3] = {22050, 24000, 16000};
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    static const uint16_t K_SAMPLE_RATES_MPEG25[3] = {11025, 12000, 8000};
-
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (version_bits == 0x03) {
-        info.sample_rate = K_SAMPLE_RATES_MPEG1[samplerate_index];
-        info.version = MP3_MPEG1;
-    } else if (version_bits == 0x02) {
-        info.sample_rate = K_SAMPLE_RATES_MPEG2[samplerate_index];
-        info.version = MP3_MPEG2;
-    } else {
-        // MPEG2.5 (version_bits == 0x00)
-        info.sample_rate = K_SAMPLE_RATES_MPEG25[samplerate_index];
-        info.version = MP3_MPEG2_5;
-    }
-
-    // Free format: a valid header, but its frame length is not in it. It is
-    // measured from the next header (measure_free_frame()), or known from
-    // earlier frames of the stream (parse_header()).
-    if (FREE_FORMAT_ENABLED && bitrate_index == 0) {
-        info.free_format = true;
-        info.frame_length = -1;
-        return info;
-    }
-
-    // Frame size (1152 samples per frame -> 144, 576 -> 72, Layer I in slots):
-    //   Layer I:                    (12 * bitrate / sample_rate + padding) * 4
-    //   Layer II, MPEG1 Layer III:  144 * bitrate / sample_rate + padding
-    //   MPEG2/2.5 Layer III:         72 * bitrate / sample_rate + padding
-    info.bitrate_kbps = bitrate_table(info.layer, info.version)[bitrate_index];
-    const size_t frame_length = frame_bytes_unpadded(info, info.bitrate_kbps) + info.padding;
-
-    // Sanity: minimum frame is 4 bytes (header). The buffer must hold the
-    // largest frame plus the bytes that confirm it (see needs_confirmation()).
-    if (frame_length < 4 || frame_length + FRAME_CONFIRM_BYTES > MP3_INPUT_BUFFER_SIZE) {
-        info.frame_length = -1;
-        return info;
-    }
-
-    info.frame_length = static_cast<int32_t>(frame_length);
-    return info;
-}
-
 bool Mp3Decoder::free_length_stale(size_t length, bool input_ended) const {
     const uint8_t* frame = this->input_buffer_;
     const size_t fill = this->input_buffer_fill_;
     if (fill >= length + FRAME_CONFIRM_BYTES) {
-        return !Mp3Decoder::starts_frame_or_tag(frame + length) ||
+        return !starts_frame_or_tag(frame + length) ||
                holds_several_frames(frame, length,
                                     (this->free_format_.layer == 1) ? LAYER1_SLOT_BYTES : 1);
     }
@@ -1222,16 +661,8 @@ bool Mp3Decoder::free_length_stale(size_t length, bool input_ended) const {
            holds_continuing_header(frame, length);
 }
 
-bool Mp3Decoder::starts_frame_or_tag(const uint8_t* next) {
-    if (starts_tag(next)) {
-        return true;
-    }
-    const Mp3FrameInfo n = Mp3Decoder::parse_mp3_frame_header(next, FRAME_CONFIRM_BYTES);
-    return n.frame_length > 0 || n.free_format;
-}
-
 Mp3FrameInfo Mp3Decoder::parse_header(const uint8_t* data, size_t len) const {
-    Mp3FrameInfo info = Mp3Decoder::parse_mp3_frame_header(data, len);
+    Mp3FrameInfo info = parse_mp3_frame_header(data, len);
     if (!FREE_FORMAT_ENABLED || !info.free_format) {
         return info;
     }
@@ -1243,226 +674,18 @@ Mp3FrameInfo Mp3Decoder::parse_header(const uint8_t* data, size_t len) const {
     return info;
 }
 
-Mp3Decoder::FreeLength Mp3Decoder::measure_free_frame(const uint8_t* data, size_t len,
-                                                      bool input_ended, Mp3FrameInfo& info) {
-    // What the internal buffer holds, also for a caller's larger input: the
-    // result must not depend on how the input is cut into pieces
-    len = std::min(len, FREE_SEARCH_BYTES);
-
-    // Padding slot bytes, and the unit a frame's length comes in
-    const size_t slot = (info.layer == 1) ? LAYER1_SLOT_BYTES : 1;
-    const size_t shortest = free_frame_floor(info, data);
-    const size_t longest = free_frame_ceiling(info);
-
-    // Most junk shows in its first bytes
-    if (info.layer == 3) {
-        if (len < layer3_header_bytes(info, data)) {
-            return FreeLength::NEED_MORE;
-        }
-        const SideInfoSummary side = read_side_info(data, info);
-        if (!side.valid || side.main_bits > (side.main_begin + longest) * 8) {
-            return FreeLength::NONE;
-        }
-    }
-
-    // The shortest frame first: a header further on may be a later frame's
-    bool passed_over = false;  // A header-like pattern was rejected
-    for (size_t length = shortest; length <= longest; length += slot) {
-        if (length + FRAME_CONFIRM_BYTES > len) {
-            if (len >= FREE_SEARCH_BYTES) {
-                break;  // No candidate left
-            }
-            // More bytes may hold one. A call with no input decides nothing
-            // here either: the caller may just have no new bytes yet.
-            return FreeLength::NEED_MORE;
-        }
-        if (!continues_free_format(data, data + length)) {
-            continue;
-        }
-
-        // Walk the frames after it at this length, as many as fit the search
-        // (up to FREE_GAPS): each must end on a header too. Junk repeats
-        // a header-like pattern now and then, but seldom at equal spacings
-        // several times in a row. A frame is as long as the first, give or
-        // take its own padding slot.
-        const size_t base = length - info.padding;
-        size_t end = length;  // End of the frames confirmed so far
-        size_t gaps = 1;
-        RunEnd run_end = RunEnd::FULL;
-        size_t frame_end = 0;  // End of the frame after those
-        while (gaps < FREE_GAPS) {
-            // NOLINTNEXTLINE(readability-magic-numbers)
-            frame_end = end + base + (((data[end + 2] & 0x02) != 0) ? slot : 0);
-            if (frame_end + FRAME_CONFIRM_BYTES > FREE_SEARCH_BYTES) {
-                run_end = RunEnd::SEARCH;
-                break;
-            }
-            if (frame_end + FRAME_CONFIRM_BYTES > len) {
-                if (input_ended && frame_end == len && gaps >= 2) {
-                    run_end = RunEnd::INPUT;
-                    break;
-                }
-                return FreeLength::NEED_MORE;  // This candidate cannot be decided yet
-            }
-            if (continues_free_format(data, data + frame_end)) {
-                end = frame_end;
-                gaps++;
-                if (gaps == 2 && info.layer == 3 &&
-                    same_free_stream(data, data + length, length, info, false)) {
-                    run_end = RunEnd::PROVEN;
-                    break;
-                }
-                continue;
-            }
-            if (starts_tag(data + frame_end)) {
-                run_end = RunEnd::TAG;
-                break;
-            }
-            run_end = RunEnd::BROKEN;
-            if (gaps >= 2 && Mp3Decoder::starts_frame_or_tag(data + frame_end)) {
-                // A header of another format or bitrate: a new stream, if its
-                // own next header bears it out
-                const FreeLength next =
-                    Mp3Decoder::new_stream_follows(data, frame_end, len, input_ended);
-                if (next == FreeLength::NEED_MORE) {
-                    return FreeLength::NEED_MORE;
-                }
-                if (next == FreeLength::FOUND) {
-                    run_end = RunEnd::NEW_STREAM;
-                }
-            }
-            break;
-        }
-
-        // How the run ended decides how many gaps it needs:
-        // - FULL (FREE_GAPS gaps), or a tag after any gaps: it stands.
-        // - PROVEN (after two gaps, side information that fits together too:
-        //   same_free_stream()): it stands, even among junk.
-        // - INPUT (the input's end, after two gaps): it stands. After one it is
-        //   undecided above: to a caller polling between small pieces, the
-        //   bytes so far end at every candidate's end now and then.
-        // - SEARCH (no room for more frames): two gaps, as one proves little.
-        //   But a Layer III frame too long for two gaps in the search passes
-        //   with one if both frames' side information bears it out
-        //   (same_free_stream()).
-        // - NEW_STREAM (after two gaps, a header of another format or bitrate
-        //   that its own next header bears out): it stands.
-        // - BROKEN (bytes that start no new stream): junk, or a stream
-        //   damaged too soon to tell.
-        bool passes = run_end != RunEnd::BROKEN;
-        if (run_end == RunEnd::SEARCH) {
-            passes = gaps >= 2;
-            if (!passes && info.layer == 3) {
-                if (len < FREE_SEARCH_BYTES && (!input_ended || frame_end > len)) {
-                    return FreeLength::NEED_MORE;  // More of the second frame to come
-                }
-                passes = same_free_stream(data, data + length, length, info, true);
-            }
-        }
-        if (!passes) {
-            passed_over = true;
-            continue;
-        }
-        if (holds_continuing_header(data + length, std::min(len - length, base))) {
-            // The second frame holds a header too: several of the stream's
-            // frames taken for one, as when the first one's next
-            // header is damaged
-            passed_over = true;
-            continue;
-        }
-        if (passed_over && gaps < FREE_GAPS && run_end != RunEnd::PROVEN) {
-            // A header-like pattern before this one was rejected: a frame's
-            // body seldom holds one, so it marks junk, where a few equal
-            // spacings in a row turn up by chance. Only a full run of gaps
-            // outweighs it. Later candidates are longer, with no more gaps.
-            break;
-        }
-        // A standard header inside the first frame whose own frame ends on a
-        // header confirming it is the stream's real next frame: this one is
-        // a header-like pattern repeated in every frame of a standard stream
-        // (as at a fixed offset of ancillary data). Later candidates hold it
-        // too.
-        const FreeLength inside = Mp3Decoder::standard_frame_inside(data, length, len, input_ended);
-        if (inside == FreeLength::NEED_MORE) {
-            return FreeLength::NEED_MORE;
-        }
-        if (inside == FreeLength::FOUND) {
-            break;
-        }
-        info.frame_length = static_cast<int32_t>(length);
-        info.bitrate_kbps = free_format_bitrate(info, base);
-        return FreeLength::FOUND;
-    }
-    return FreeLength::NONE;
-}
-
-Mp3Decoder::FreeLength Mp3Decoder::new_stream_follows(const uint8_t* data, size_t pos, size_t len,
-                                                      bool input_ended) {
-    const uint8_t* header = data + pos;
-    Mp3FrameInfo n = Mp3Decoder::parse_mp3_frame_header(header, len - pos);
-    // Bytes up to which a check is decided within the search; past it, or
-    // past the end of a call with no input, the two gaps before stand
-    const auto wait_for = [&](size_t end) {
-        return (end > FREE_SEARCH_BYTES || input_ended) ? FreeLength::FOUND : FreeLength::NEED_MORE;
-    };
-    if (n.frame_length > 0) {
-        const size_t end = pos + static_cast<size_t>(n.frame_length) + FRAME_CONFIRM_BYTES;
-        if (end > len) {
-            return wait_for(end);
-        }
-        return Mp3Decoder::confirms_frame(data + end - FRAME_CONFIRM_BYTES, n) ? FreeLength::FOUND
-                                                                               : FreeLength::NONE;
-    }
-    // A free-format header of another format: the next header of its own
-    // stream within its length range
-    const size_t slot = (n.layer == 1) ? LAYER1_SLOT_BYTES : 1;
-    const size_t longest = free_frame_ceiling(n);
-    for (size_t length = free_frame_floor(n, header); length <= longest; length += slot) {
-        const size_t end = pos + length + FRAME_CONFIRM_BYTES;
-        if (end > len) {
-            return wait_for(end);
-        }
-        if (continues_free_format(header, header + length)) {
-            return FreeLength::FOUND;
-        }
-    }
-    return FreeLength::NONE;
-}
-
-Mp3Decoder::FreeLength Mp3Decoder::standard_frame_inside(const uint8_t* data, size_t length,
-                                                         size_t len, bool input_ended) {
-    for (size_t off = 1; off < length && off + FRAME_CONFIRM_BYTES <= len; off++) {
-        if (!is_sync_pair(data[off], data[off + 1])) {
-            continue;
-        }
-        const Mp3FrameInfo n = Mp3Decoder::parse_mp3_frame_header(data + off, len - off);
-        if (n.frame_length <= 0) {
-            continue;
-        }
-        const size_t end = off + static_cast<size_t>(n.frame_length) + FRAME_CONFIRM_BYTES;
-        if (end <= len) {
-            if (Mp3Decoder::confirms_frame(data + end - FRAME_CONFIRM_BYTES, n)) {
-                return FreeLength::FOUND;
-            }
-        } else if (end <= FREE_SEARCH_BYTES && !input_ended) {
-            return FreeLength::NEED_MORE;  // Its confirmation is not here yet
-        }
-    }
-    return FreeLength::NONE;
-}
-
 size_t Mp3Decoder::find_standard_start(const uint8_t* data, size_t len, bool input_ended,
                                        size_t& end) const {
     for (size_t off = 1; off + FRAME_CONFIRM_BYTES <= len; off++) {
         const uint8_t* p = data + off;
-        if (!this->probe_done_ && Mp3Decoder::parse_id3v2_tag_size(p, len - off) > 0) {
+        if (!this->probe_done_ && parse_id3v2_tag_size(p, len - off) > 0) {
             end = off + MP3_ID3V2_HEADER_SIZE;
             return off;
         }
         if (!is_sync_pair(p[0], p[1])) {
             continue;
         }
-        const Mp3FrameInfo n = Mp3Decoder::parse_mp3_frame_header(p, len - off);
+        const Mp3FrameInfo n = parse_mp3_frame_header(p, len - off);
         if (n.frame_length <= 0) {
             continue;
         }
@@ -1474,7 +697,7 @@ size_t Mp3Decoder::find_standard_start(const uint8_t* data, size_t len, bool inp
         }
         end = off + length + FRAME_CONFIRM_BYTES;
         if (end <= len) {
-            if (Mp3Decoder::confirms_frame(p + length, n)) {
+            if (confirms_frame(p + length, n)) {
                 return off;
             }
             continue;  // Contradicted by the bytes after it
@@ -1512,15 +735,13 @@ void Mp3Decoder::hold_free_candidate(const uint8_t* input, size_t input_len,
     bytes_consumed = input_len;
 }
 
-Mp3Decoder::FreeLength Mp3Decoder::measure_buffered_free_frame(const uint8_t* input,
-                                                               size_t input_len,
-                                                               size_t& bytes_consumed,
-                                                               Mp3FrameInfo& info) {
+FreeLength Mp3Decoder::measure_buffered_free_frame(const uint8_t* input, size_t input_len,
+                                                   size_t& bytes_consumed, Mp3FrameInfo& info) {
     // The bytes held may decide it already: the input that did was reported as
     // taken, and the outcome left for this call
     const bool input_ended = input_len == 0;
-    FreeLength found = Mp3Decoder::measure_free_frame(this->input_buffer_, this->input_buffer_fill_,
-                                                      input_ended, info);
+    FreeLength found =
+        measure_free_frame(this->input_buffer_, this->input_buffer_fill_, input_ended, info);
     if (found != FreeLength::NEED_MORE) {
         return found;
     }
@@ -1540,8 +761,8 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_buffered_free_frame(const uint8_t* in
     };
 
     if (taken > 0) {
-        found = Mp3Decoder::measure_free_frame(this->input_buffer_, this->input_buffer_fill_,
-                                               input_ended, info);
+        found =
+            measure_free_frame(this->input_buffer_, this->input_buffer_fill_, input_ended, info);
     }
     if (found == FreeLength::NONE) {
         give_back_from(fill_before);
@@ -1577,53 +798,6 @@ void Mp3Decoder::accept_free_frame(const Mp3FrameInfo& info) {
     this->free_trust_ = FreeTrust::CONFIRMED;
 }
 
-size_t Mp3Decoder::parse_id3v2_tag_size(const uint8_t* data, size_t len) {
-    // ID3v2 header is 10 bytes:
-    //   Bytes 0-2: "ID3" signature
-    //   Byte 3:    Major version (e.g., 3 for ID3v2.3, 4 for ID3v2.4)
-    //   Byte 4:    Revision
-    //   Byte 5:    Flags (bit 4 = footer present)
-    //   Bytes 6-9: Size as syncsafe integer (each byte uses bits 0-6 only)
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (len < 10) {
-        return 0;
-    }
-
-    // Check "ID3" signature
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (data[0] != 0x49 || data[1] != 0x44 || data[2] != 0x33) {
-        return 0;
-    }
-
-    // Major version and revision must not be 0xFF
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (data[3] == 0xFF || data[4] == 0xFF) {
-        return 0;
-    }
-
-    // Syncsafe integer: high bit of each size byte must be 0
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if ((data[6] | data[7] | data[8] | data[9]) & 0x80) {
-        return 0;
-    }
-
-    // Decode syncsafe size (4 x 7-bit values)
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    size_t body_size = (static_cast<size_t>(data[6]) << 21) | (static_cast<size_t>(data[7]) << 14) |
-                       (static_cast<size_t>(data[8]) << 7) |
-                       static_cast<size_t>(data[9]);  // NOLINT(readability-magic-numbers)
-
-    // Total = 10 (header) + body + optional 10 (footer)
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    size_t total = 10 + body_size;
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (data[5] & 0x10) {
-        total += 10;  // Footer present  // NOLINT(readability-magic-numbers)
-    }
-
-    return total;
-}
-
 Mp3Decoder::PendingTag Mp3Decoder::classify_fragment(const uint8_t* data, size_t len) const {
     if (is_id3v2_prefix(data, len)) {
         return PendingTag::ID3V2;
@@ -1641,125 +815,6 @@ Mp3Decoder::PendingTag Mp3Decoder::classify_fragment(const uint8_t* data, size_t
     return PendingTag::NONE;
 }
 
-bool Mp3Decoder::parse_vbr_header(const uint8_t* frame, size_t frame_len, Mp3Version version,
-                                  uint8_t channels, uint16_t& encoder_delay,
-                                  uint16_t& encoder_padding, uint32_t& frame_count) {
-    encoder_delay = 0;
-    encoder_padding = 0;
-    frame_count = 0;
-
-    // A valid frame is at least the 4-byte header; guards the protection-bit read
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (frame_len < 4) {
-        return false;
-    }
-
-    // The Xing/Info magic sits after the frame header (4 bytes) and the side
-    // information (size depends on version and channel mode). LAME and
-    // ffmpeg's parser both use that offset even when the header's protection
-    // bit announces a 2-byte CRC between header and side info (the tag then
-    // overlaps the nominal side-info region, which is all padding in a
-    // metadata frame), so check the unadjusted offset first and fall back to
-    // the CRC-adjusted one for encoders that do shift the tag.
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    const bool mono = (channels == 1);
-    size_t side_info_size = 0;
-    if (version == MP3_MPEG1) {
-        side_info_size = mono ? 17 : 32;  // NOLINT(readability-magic-numbers)
-    } else {
-        side_info_size = mono ? 9 : 17;  // NOLINT(readability-magic-numbers)
-    }
-
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    const size_t crc_size = ((frame[1] & 0x01) == 0) ? 2 : 0;
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    size_t magic_off = 4 + side_info_size;
-
-    const uint8_t* magic = nullptr;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        // Need the 4-byte magic plus the 4-byte flags field to classify the frame
-        // NOLINTNEXTLINE(readability-magic-numbers)
-        if (frame_len < magic_off + 8) {
-            return false;
-        }
-        const uint8_t* m = frame + magic_off;
-        if ((m[0] == 'X' && m[1] == 'i' && m[2] == 'n' && m[3] == 'g') ||
-            (m[0] == 'I' && m[1] == 'n' && m[2] == 'f' && m[3] == 'o')) {
-            magic = m;
-            break;
-        }
-        if (crc_size == 0) {
-            return false;
-        }
-        magic_off += crc_size;  // second attempt: CRC-adjusted offset
-    }
-    if (!magic) {
-        return false;
-    }
-
-    // This is a header (non-audio) frame. Walk past the optional Xing fields to
-    // reach the LAME extension, which carries the encoder delay/padding.
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    const uint32_t flags = (static_cast<uint32_t>(magic[4]) << 24) |
-                           (static_cast<uint32_t>(magic[5]) << 16) |
-                           (static_cast<uint32_t>(magic[6]) << 8) |
-                           static_cast<uint32_t>(magic[7]);  // NOLINT(readability-magic-numbers)
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    size_t pos = magic_off + 8;
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (flags & 0x0001) {
-        // Frame count (excludes this header frame). Used to derive the total
-        // audio length for end trimming. A truncated field leaves frame_count 0
-        // (end trim stays off); pos still advances by the field's fixed 4-byte
-        // width so later offsets stay correct.
-        // NOLINTNEXTLINE(readability-magic-numbers)
-        if (pos + 4 <= frame_len) {
-            frame_count =
-                (static_cast<uint32_t>(frame[pos]) << 24) |
-                (static_cast<uint32_t>(frame[pos + 1]) << 16) |
-                (static_cast<uint32_t>(frame[pos + 2]) << 8) |
-                static_cast<uint32_t>(frame[pos + 3]);  // NOLINT(readability-magic-numbers)
-        }
-        pos += 4;  // NOLINT(readability-magic-numbers)
-    }
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (flags & 0x0002) {
-        pos += 4;  // bytes field  // NOLINT(readability-magic-numbers)
-    }
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (flags & 0x0004) {
-        pos += 100;  // TOC  // NOLINT(readability-magic-numbers)
-    }
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (flags & 0x0008) {
-        pos += 4;  // quality indicator  // NOLINT(readability-magic-numbers)
-    }
-
-    // LAME-tag extension layout (also written by Lavc and other encoders that
-    // do not use the literal "LAME" version magic): a 9-byte encoder version
-    // string followed by fixed fields, with the 3-byte encoder delay/padding
-    // field at offset 21 (12 bits delay, 12 bits padding). The Xing/Info frame
-    // is a dedicated reserved metadata frame, so this region is either the real
-    // delay/padding or zero-filled. Read it unconditionally (matching ffmpeg)
-    // rather than gating on a "LAME" magic that non-LAME encoders omit. A
-    // truncated frame that cannot hold the field leaves delay/padding at 0; the
-    // frame is still a header frame and must be skipped.
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    if (pos + 24 <= frame_len) {
-        // NOLINTNEXTLINE(readability-magic-numbers)
-        const uint32_t v =
-            (static_cast<uint32_t>(frame[pos + 21]) << 16) |
-            (static_cast<uint32_t>(frame[pos + 22]) << 8) |
-            static_cast<uint32_t>(frame[pos + 23]);  // NOLINT(readability-magic-numbers)
-        // NOLINTNEXTLINE(readability-magic-numbers)
-        encoder_delay = static_cast<uint16_t>(v >> 12);
-        // NOLINTNEXTLINE(readability-magic-numbers)
-        encoder_padding = static_cast<uint16_t>(v & 0xFFF);
-    }
-
-    return true;
-}
-
 bool Mp3Decoder::record_vbr_header_frame(const uint8_t* frame, size_t frame_len) {
     // Xing/Info/LAME tags are a Layer III convention: the tag sits where Layer
     // III side information would. A Layer I or II frame is always audio.
@@ -1769,8 +824,8 @@ bool Mp3Decoder::record_vbr_header_frame(const uint8_t* frame, size_t frame_len)
     uint16_t enc_delay = 0;
     uint16_t enc_padding = 0;
     uint32_t frame_count = 0;
-    if (!Mp3Decoder::parse_vbr_header(frame, frame_len, this->version_, this->output_channels_,
-                                      enc_delay, enc_padding, frame_count)) {
+    if (!parse_vbr_header(frame, frame_len, this->version_, this->output_channels_, enc_delay,
+                          enc_padding, frame_count)) {
         return false;
     }
 
@@ -1869,7 +924,7 @@ bool Mp3Decoder::holds_current_stream_frame() const {
         const bool doubted = info.free_format && this->free_trust_ == FreeTrust::DOUBTED;
         if ((end == this->input_buffer_fill_ && !doubted) ||
             (end + FRAME_CONFIRM_BYTES <= this->input_buffer_fill_ &&
-             Mp3Decoder::confirms_frame(this->input_buffer_ + end, info))) {
+             confirms_frame(this->input_buffer_ + end, info))) {
             return true;
         }
     }
@@ -1894,7 +949,7 @@ void Mp3Decoder::classify_leftover() {
                 this->pending_tag_ = PendingTag::ID3V2;
                 return;
             }
-            tag_size = Mp3Decoder::parse_id3v2_tag_size(buf, fill);
+            tag_size = parse_id3v2_tag_size(buf, fill);
             if (this->probe_done_ && tag_size > MP3_MAX_MIDSTREAM_TAG_SIZE) {
                 tag_size = 0;
             }
@@ -1921,24 +976,6 @@ void Mp3Decoder::classify_leftover() {
     }
 }
 
-bool Mp3Decoder::confirms_frame(const uint8_t* next, const Mp3FrameInfo& info) {
-    // A tag after a stream's last frame
-    if (starts_tag(next)) {
-        return true;
-    }
-    // A header of the same format. A free-format frame may be followed by a
-    // header of either kind (a free-format header's length is not in it); a
-    // standard frame only by a standard one, as before free format was
-    // decoded: random bytes match a free-format pattern as often as a
-    // standard header, so accepting either would double the chance that junk
-    // confirms junk.
-    const Mp3FrameInfo n = Mp3Decoder::parse_mp3_frame_header(next, FRAME_CONFIRM_BYTES);
-    if (!same_format(n, info)) {
-        return false;
-    }
-    return n.frame_length > 0 || (n.free_format && info.free_format);
-}
-
 void Mp3Decoder::resync_buffer() {
     // Stop where the direct path would: at a header that is valid or still
     // incomplete, and before the probe also at an ID3v2 tag (the probe checks
@@ -1960,7 +997,7 @@ void Mp3Decoder::resync_buffer() {
                 break;  // Could start a sync pair once more input comes
             }
         } else if (is_sync_pair(p[0], p[1])) {
-            const Mp3FrameInfo candidate = Mp3Decoder::parse_mp3_frame_header(p, left);
+            const Mp3FrameInfo candidate = parse_mp3_frame_header(p, left);
             if (candidate.frame_length >= 0 || candidate.free_format) {
                 break;
             }
@@ -2031,7 +1068,7 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
     int32_t stale_len = 0;
     if (FREE_FORMAT_ENABLED && info.free_format && mp3_len > 0 &&
         input_len >= static_cast<size_t>(mp3_len) + FRAME_CONFIRM_BYTES) {
-        if (!Mp3Decoder::starts_frame_or_tag(input + mp3_len) ||
+        if (!starts_frame_or_tag(input + mp3_len) ||
             holds_several_frames(input, static_cast<size_t>(mp3_len),
                                  (info.layer == 1) ? LAYER1_SLOT_BYTES : 1)) {
             stale_len = mp3_len;
@@ -2049,7 +1086,7 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
         // the search, which fits the buffer): decode_buffered() takes the
         // rest. Not found within the longest frame, it is junk, resynced
         // below.
-        const FreeLength found = Mp3Decoder::measure_free_frame(input, input_len, false, info);
+        const FreeLength found = measure_free_frame(input, input_len, false, info);
         // Only damaged, if the stream goes on at the known length: no wait then
         const bool damaged = found != FreeLength::FOUND && stale_len > 0 &&
                              this->stream_resumes(input, input_len, false, info);
@@ -2097,7 +1134,7 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
             bytes_consumed = input_len;
             return MP3_NEED_MORE_DATA;
         }
-        if (!Mp3Decoder::confirms_frame(input + mp3_len, info)) {
+        if (!confirms_frame(input + mp3_len, info)) {
             mp3_len = -1;
         }
     }
@@ -2366,8 +1403,8 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
         }
     }
     if (confirm && this->input_buffer_fill_ >= target &&
-        !Mp3Decoder::confirms_frame(this->input_buffer_ + this->expected_frame_length_,
-                                    this->expected_frame_info_)) {
+        !confirms_frame(this->input_buffer_ + this->expected_frame_length_,
+                        this->expected_frame_info_)) {
         // Contradicted by the next bytes: junk, not a frame
         this->expected_frame_length_ = 0;
         this->resync_buffer();
