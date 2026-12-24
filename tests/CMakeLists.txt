@@ -101,6 +101,7 @@ set(DECODER_TESTS
     random_cut_points
     id3v2_skip
     trailing_tags
+    tag_lookalikes
     gapless_trim
     crc_validation
     equalizer_presets

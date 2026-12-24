@@ -151,6 +151,9 @@ struct Mp3FrameInfo {
 // Outcome of measuring a free-format frame (src/free_format.h)
 enum class FreeLength : uint8_t;
 
+// Kind of metadata tag (src/metadata_tags.h)
+enum class TagType : uint8_t;
+
 /**
  * @brief Streaming MP3 Decoder
  *
@@ -493,7 +496,7 @@ public:
     void reset();
 
 private:
-    /// How far the stream's measured free-format length (free_format_) is borne out
+    /// How far the stream's measured free-format length is borne out
     enum class FreeTrust : uint8_t {
         CONFIRMED,  ///< The last frame of that length ended on a header or tag
         ASSUMED,    ///< The last one was decoded on a call with no input, before
@@ -501,15 +504,26 @@ private:
         DOUBTED,    ///< Those bytes started no frame: wait for them from now on
     };
 
-    /// Classification of a short unvalidated fragment held in input_buffer_.
-    /// Recorded when the fragment is buffered, so tag detection never has to
-    /// infer intent from buffer content alone (a mid-stream frame fragment
-    /// whose bytes happen to spell a tag magic must not be treated as a tag).
-    enum class PendingTag : uint8_t {
-        NONE,   ///< Frame data or garbage; the decode paths resync as needed
-        ID3V2,  ///< Bytes so far match a prefix of an ID3v2 "ID3" header
-        ID3V1,  ///< Bytes so far match a prefix of an ID3v1 "TAG" trailer
-        APE,    ///< Bytes so far match a prefix of an "APETAGEX" APE tag
+    /// What earlier frames showed about a free-format stream (MICRO_MP3_FREE_FORMAT)
+    struct FreeFormatState {
+        /// @brief Record a measured frame's length for the frames after it
+        /// @param info The frame's header, with its measured frame_length
+        void accept(const Mp3FrameInfo& info);
+
+        /// @brief Note that bytes after a frame started no frame
+        ///
+        /// Called where junk is skipped. If the last frame was decoded before the
+        /// bytes after it came, its length may be stale: a caller polling with
+        /// empty calls could otherwise decode every frame of a new free-format
+        /// stream with the old stream's length.
+        void doubt();
+
+        // Format of the last measured frame, with its length without padding in
+        // frame_length (0 = none measured). Applies to the free-format headers of
+        // the current stream when it has this format (parse_header()).
+        Mp3FrameInfo frame{};
+        FreeTrust trust{FreeTrust::CONFIRMED};
+        bool active{false};  // The current stream is free format
     };
 
     // ========================================
@@ -639,29 +653,44 @@ private:
     bool stream_resumes(const uint8_t* data, size_t len, bool input_ended,
                         const Mp3FrameInfo& info) const;
 
-    /// @brief Note that bytes after a frame started no frame (free_trust_)
+    /// @brief Skip a metadata tag at the current input position
     ///
-    /// Called where junk is skipped. If the last frame was decoded before the
-    /// bytes after it came, its length may be stale: a caller polling with
-    /// empty calls could otherwise decode every frame of a new free-format
-    /// stream with the old stream's length.
-    void doubt_free_length();
+    /// Handles ID3v2 tags (leading, or mid-stream for chained files) plus, once
+    /// the stream is probed, ID3v1 and APE tags, which sit at the end of a file
+    /// or between chained tracks. A tag may arrive in any number of pieces: the
+    /// start of its header is buffered until it is whole (pending_tag_), and the
+    /// rest is skipped as it comes (tag_skip_remaining_).
+    ///
+    /// @param input     The call's input
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Bytes taken, if this returns true
+    /// @return true if the call ends here, as MP3_NEED_MORE_DATA; false if the
+    ///         input (or buffer) does not start with a tag
+    bool skip_tag(const uint8_t* input, size_t input_len, size_t& bytes_consumed);
 
-    /// @brief Record a measured free-format frame's length for the frames after it
-    /// @param info The frame's header, with its measured frame_length
-    void accept_free_frame(const Mp3FrameInfo& info);
+    /// @brief Copy all of the input into the empty internal buffer
+    /// @param input     The input, no longer than the buffer
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Set to input_len
+    void hold_input(const uint8_t* input, size_t input_len, size_t& bytes_consumed);
 
-    /// @brief Classify a short unvalidated fragment being buffered
+    /// @brief Fill the internal buffer up to a level, as far as the input goes
+    /// @param input     The call's input
+    /// @param input_len Bytes at input
+    /// @param[in,out] bytes_consumed Bytes of input taken so far
+    /// @param target    Buffered bytes wanted
+    void take_input(const uint8_t* input, size_t input_len, size_t& bytes_consumed, size_t target);
+
+    /// @brief Buffer input that starts with a frame but does not hold all it needs
     ///
-    /// Determines whether the bytes could begin a metadata tag (a prefix of
-    /// "ID3", or, once the stream is probed, of "TAG" or "APETAGEX") so the
-    /// tag-continuation logic in decode() may finish parsing it. A real frame
-    /// fragment always starts with 0xFF and classifies as NONE.
+    /// find_buffered_frame() then takes the rest.
     ///
-    /// @param data Fragment bytes
-    /// @param len Number of bytes at data (may be 0)
-    /// @return The PendingTag classification for the fragment
-    PendingTag classify_fragment(const uint8_t* data, size_t len) const;
+    /// @param input     The input, all of which is buffered (the buffer is empty)
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Set to input_len
+    /// @param info      The frame's header, with its length
+    void hold_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
+                    const Mp3FrameInfo& info);
 
     /// @brief Classify a complete frame and, if it is a Xing/Info header frame,
     ///        arm the gapless start and end trim state
@@ -718,8 +747,8 @@ private:
     /// buffered candidate. They start at a frame boundary, so a tag there is
     /// skipped like one found in the input: a whole buffered tag is removed
     /// and the bytes after it classified in turn, a tag running past the
-    /// buffer is skipped from the input, and the start of a tag header goes
-    /// to the tag-continuation paths.
+    /// buffer is skipped from the input, and the start of a tag header is
+    /// left to skip_tag().
     void classify_leftover();
 
     /// @brief Drop the internal buffer's first byte and resync on the next candidate
@@ -750,6 +779,72 @@ private:
     /// @param info Parsed header of the frame about to be decoded
     /// @return true if the format changed (stored values were updated)
     bool detect_format_change(const Mp3FrameInfo& info);
+
+    /// @brief Find a whole frame at the start of the input
+    ///
+    /// Settles the frame's length and confirms its header if it needs to be
+    /// (needs_confirmation()). If the input does not hold all that takes, it is
+    /// buffered. Junk is skipped up to the next possible header.
+    ///
+    /// @param input     The call's input (the internal buffer is empty)
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Bytes buffered or skipped, if this returns false
+    /// @param[out] info The frame's header, with its length, if this returns true
+    /// @return true if the frame can be decoded from the input; false if the
+    ///         call ends here, as MP3_NEED_MORE_DATA
+    bool find_direct_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
+                           Mp3FrameInfo& info);
+
+    /// @brief Settle the length of a free-format frame at the start of the input
+    ///
+    /// Uses the stream's measured length if the bytes after the frame bear it
+    /// out, or measures the frame (measure_free_frame()).
+    ///
+    /// @param input     The call's input (the internal buffer is empty)
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Bytes buffered or skipped, if this returns false
+    /// @param[in,out] info The header from parse_header(); its frame_length is
+    ///                settled if this returns true (-1 for junk)
+    /// @return false if more input is needed, and the call ends here
+    bool settle_direct_free_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
+                                  Mp3FrameInfo& info);
+
+    /// @brief Find a whole frame at the start of the internal buffer
+    ///
+    /// As find_direct_frame(), taking from the input what the frame still
+    /// lacks. A frame found is described by expected_frame_length_ and
+    /// expected_frame_info_.
+    ///
+    /// @param input     The call's input
+    /// @param input_len Bytes at input (0: a call with no input)
+    /// @param[in,out] bytes_consumed Bytes of input taken so far
+    /// @param[out] found The frame can be decoded from the buffer
+    /// @return The result of the call if no frame was found
+    Mp3Result find_buffered_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
+                                  bool& found);
+
+    /// @brief Settle the length of a free-format frame at the internal buffer's start
+    ///
+    /// As settle_direct_free_frame(), for find_buffered_frame().
+    ///
+    /// @param input     The call's input
+    /// @param input_len Bytes at input (0: a call with no input)
+    /// @param[in,out] bytes_consumed Bytes of input taken so far
+    /// @param[in,out] info The header from parse_header(); its frame_length is
+    ///                settled if `settled` is set (-1 for junk)
+    /// @param[out] settled The length is settled
+    /// @return The result of the call if it is not
+    Mp3Result settle_buffered_free_frame(const uint8_t* input, size_t input_len,
+                                         size_t& bytes_consumed, Mp3FrameInfo& info, bool& settled);
+
+    /// @brief End a call with no input that leaves the buffered header undecided
+    ///
+    /// Such a call may be the end of the input, or come from a caller with no
+    /// new bytes yet. So nothing is discarded, unless the header hides a whole
+    /// frame of the current stream (holds_current_stream_frame()).
+    ///
+    /// @return The result of the call
+    Mp3Result leave_undecided();
 
     /// @brief Set up the OpenCore ext struct with common fields for decoding
     ///
@@ -809,10 +904,7 @@ private:
 
     // Struct fields
     Mp3FrameInfo expected_frame_info_{};  // Parsed header backing expected_frame_length_
-    // Format of the last measured free-format frame, with its length without
-    // padding in frame_length (0 = none measured). Applies to the free-format
-    // headers of the current stream when it has this format (parse_header()).
-    Mp3FrameInfo free_format_{};
+    FreeFormatState free_format_{};       // Measured length and state of a free-format stream
 
     // Pointer fields
     void* decoder_memory_{nullptr};   // Decoder state memory (opaque to OpenCore)
@@ -830,16 +922,14 @@ private:
     uint32_t sample_rate_{0};  // Stream sample rate (set after first successful decode)
 
     // 8-bit fields
-    FreeTrust free_trust_{FreeTrust::CONFIRMED};
     bool end_trim_active_{false};          // True when the Xing frame count armed end trimming
     Mp3Equalizer equalizer_{MP3_EQ_FLAT};  // Equalizer preset (applied per-frame during decode)
-    bool free_stream_{false};              // The current stream is free format
     bool initialized_{false};              // True after decoder memory is allocated and set up
-    uint8_t output_channels_{0};  // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
-    uint8_t pending_steps_{0};    // 32-frame synthesis time steps not yet output
-    uint8_t staged_begin_{0};     // Next frame of a split step in the step buffer
-    uint8_t staged_end_{0};       // End of the kept frames in the step buffer
-    PendingTag pending_tag_{PendingTag::NONE};  // What the buffered fragment was classified as
+    uint8_t output_channels_{0};      // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
+    uint8_t pending_steps_{0};        // 32-frame synthesis time steps not yet output
+    uint8_t staged_begin_{0};         // Next frame of a split step in the step buffer
+    uint8_t staged_end_{0};           // End of the kept frames in the step buffer
+    TagType pending_tag_{};           // Tag the buffered fragment may start (0 = NONE)
     bool probe_done_{false};          // True after first frame header parsed (probe complete)
     bool vbr_header_checked_{false};  // Set once the first frame was checked for a Xing/Info header
     Mp3Version version_{MP3_MPEG1};
