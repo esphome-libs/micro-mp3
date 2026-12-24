@@ -39,8 +39,9 @@ extern "C"
 
     /*
      * Frame length in bytes of a Layer I or II frame, including the header and
-     * any padding slot, or 0 if it has no fixed length (free format, reserved
-     * bitrate index, MPEG 2.5).
+     * any padding slot: for free format, the length the caller measured
+     * (info->free_frame_length). 0 if it has none (free format with no length
+     * given, reserved bitrate index, MPEG 2.5).
      */
     int32 pvmp3_layer12_frame_length(const mp3Header *info);
 
@@ -56,9 +57,10 @@ extern "C"
      * not match decodes as silence when crcEnabled is set, like Layer III.
      *
      * Returns NO_ENOUGH_MAIN_DATA_ERROR if the buffer does not hold the whole
-     * frame (nothing is changed), UNSUPPORTED_FREE_BITRATE for free format,
-     * SIDE_INFO_ERROR for an over-allocated frame (its fields run past its
-     * end; the frame is dropped and the filterbank history cleared),
+     * frame (nothing is changed), UNSUPPORTED_FREE_BITRATE for free format
+     * with no length given, SIDE_INFO_ERROR for an over-allocated frame (its
+     * fields run past its end; the frame is dropped and the filterbank
+     * history cleared),
      * NO_DECODING_ERROR otherwise.
      */
     ERROR_CODE pvmp3_decode_layer2(tPVMP3DecoderExternal *pExt,

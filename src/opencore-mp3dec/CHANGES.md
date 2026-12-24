@@ -61,8 +61,8 @@ One difference from upstream is on the last error path in
 checked after the DSP has run). Upstream had already synthesized the frame,
 advancing the filterbank history, before discarding its PCM; the fork leaves
 nothing pending there, so the history is not advanced. The path is
-unreachable with the wrapper (free-format frames are rejected, and the
-ancillary-data skip keeps `usedBits` within the predicted frame size, which
+unreachable with the wrapper (the ancillary-data skip, which now covers
+free-format frames too, keeps `usedBits` within the predicted frame size, which
 never exceeds the buffer), and it is memory-safe either way.
 
 The arithmetic is unchanged, only reordered: the per-channel work no longer
@@ -81,6 +81,57 @@ the IMDCT 28% less; the DSP code itself is unchanged. The ESP32-S3 (separate
 instruction and data caches, 32 KB and 64 KB as the decode benchmark
 configures them) and the ESP32-P4 (separate L1 caches backed by a 128 KB L2)
 show no such gain.
+
+### Free format: `pvmp3decoder_api.h`, `pvmp3_dec_defs.h`, `pvmp3_decode_header.cpp` / `.h`, `pvmp3_framedecoder.cpp`, `pvmp3_get_main_data_size.cpp`, `pvmp3_layer12.cpp` / `.h`
+
+Upstream rejects free format (bitrate index 0) in `pvmp3_decode_header()` with
+`UNSUPPORTED_FREE_BITRATE`: the header gives no bitrate, so no frame length.
+A build with `MICRO_MP3_FREE_FORMAT` (off by default) decodes it when the
+caller supplies the length, which the wrapper measures from the header after
+the frame. Without it, `IS_FREE_FORMAT()` in `pvmp3_dec_defs.h` is always false,
+`pvmp3_decode_header()` rejects free format as upstream does, and the rest of
+this section's code folds away:
+
+- `tPVMP3DecoderExternal` has a new input, `freeFormatFrameLength`: the
+  length in bytes, padding included, of a free-format frame at the start of
+  the input. It is ignored for any other bitrate index. `mp3Header` has a new
+  field, `free_frame_length`, which `pvmp3_decode_header()` zeroes and
+  `pvmp3_framedecoder()` sets from it. A length above
+  `BUFSIZE - 512` for Layer III (whose main data and the 511-byte bit
+  reservoir share the `BUFSIZE` main-data ring), or above `BUFSIZE - 4` for
+  Layers I and II (unpacked into the same buffer, and read up to one word past
+  the frame), is rejected like a missing one: upstream never saw a length
+  above the bitrate table's, and an unbounded one would overrun the ring in
+  `fillMainDataBuf()`.
+- `pvmp3_decode_header()` no longer rejects bitrate index 0 (index 15 and the
+  reserved sample rate still are). `pvmp3_framedecoder()` rejects a
+  free-format frame with `UNSUPPORTED_FREE_BITRATE` right after the header
+  when `freeFormatFrameLength` is 0, so a caller that does not set it sees
+  upstream's behavior.
+- `pvmp3_get_main_data_size()` takes a free-format frame's length from
+  `free_frame_length` in place of the bitrate table. The rest is unchanged:
+  `predicted_frame_size` is the frame's length, and the side information,
+  header and CRC come off it for the main data.
+- `pvmp3_framedecoder()` skips a free-format frame's ancillary data too.
+  Upstream skipped it only for other frames (`if (info->bitrate_index > 0)`,
+  "if not free-format"), as it had no frame length to skip to. (For the
+  wrapper's callers this changes nothing: `fillMainDataBuf()` has already moved
+  to the end of the frame.)
+- The reported bitrate (`bitRate`) of a free-format frame comes from its
+  length without the padding slot, rounded to the nearest kbps, by the new
+  `pvmp3_free_format_bitrate()` in `pvmp3_decode_header.cpp`.
+- Layers I and II: `pvmp3_layer12_frame_length()` returns `free_frame_length`
+  for a free-format frame. The Layer II bit allocation table (ISO/IEC 11172-3
+  Table B.2), which otherwise follows the bitrate per channel, is always the
+  high-rate one in MPEG-1 free format: B.2a at 48 kHz, B.2b at 44.1 and 32 kHz.
+  TwoLAME writes it so, and libmad and minimp3 read it so. The free-format
+  Layer II conformance vector decodes at 105.6 dB (its CRCs are stale, so it is
+  checked with the CRC off; see `tests/conformance/`), but its bitrate selects
+  the same table either way.
+
+`BUFSIZE` is 4096 in such a build (see `pvmp3_dec_defs.h` below): the wrapper
+measures Layer III frames of up to 2882 bytes, enough for 640 kbps at 32 kHz. The bitrate
+calculation's product still fits 32 bits at that length.
 
 ### `pvmp3_framedecoder.cpp`
 
@@ -107,12 +158,12 @@ recovery path, two fixes in `fillMainDataBuf()`, and a full state clear in
    `inputBufferCurrentLength - offset`. Upstream bounds-checks only against
    `BUFSIZE` (8192; 2048 in this fork, see below), which assumes the caller
    supplies a `BUFSIZE`-byte circular buffer. The wrapper instead passes a
-   caller-owned slice or the internal buffer (1792 bytes), so `BUFSIZE`
+   caller-owned slice or the internal buffer, so `BUFSIZE`
    overcommits and malformed side-info can drive `offset + temp` past the
    allocation. Out-of-range data now produces a downstream parse error,
    reported as `MP3_DECODE_ERROR`. With that clamp in place, and the wrapper
-   never setting `inputBufferCurrentLength` above 1792 (or a single <= 1441-byte
-   Layer III frame), `offset + temp < BUFSIZE` always holds, so upstream's
+   never setting `inputBufferCurrentLength` above `MP3_INPUT_BUFFER_SIZE` (or a
+   single Layer III frame), `offset + temp < BUFSIZE` always holds, so upstream's
    branch that treated the *input* buffer as circular (wrapping reads at
    `BUFSIZE`) was dead and wrong for a flat slice; it is removed, leaving the
    single linear read.
@@ -163,17 +214,19 @@ the bound check in `fillMainDataBuf()` handles; `mp3_decoder.cpp` asserts
 `MP3_INPUT_BUFFER_SIZE + 4 <= BUFSIZE`). 2048 satisfies both constraints and
 is the floor. The smaller ring only makes `mainDataStream.offset` wrap more
 often, splitting `fillMainDataBuf()`'s single `pv_memcpy` into two at the wrap;
-decoded output is unchanged.
+decoded output is unchanged. With `MICRO_MP3_FREE_FORMAT` it is 4096: a
+free-format frame of 2882 bytes plus the 511 makes the window 3393 bytes, and
+`MP3_INPUT_BUFFER_SIZE` is 2920.
 
 ### `pvmp3_decode_header.cpp`
 
-Two changes:
+Two changes, besides free format (see that entry):
 
-1. Rejects `bitrate_index == 15` (reserved/invalid per the MP3 spec) in the
-   guard that already rejects free-format (`bitrate_index == 0`). The
-   `mp3_bitrate` table is `int16[3][15]`, so index 15 is an out-of-bounds read;
-   upstream accepted the reserved index and the read surfaced in
-   `pvmp3_get_main_data_size()`.
+1. Rejects `bitrate_index == 15` (reserved/invalid per the MP3 spec), in the
+   guard upstream used to reject free format (`bitrate_index == 0`), which the
+   fork now decodes. The `mp3_bitrate` table is `int16[3][15]`, so index 15 is
+   an out-of-bounds read; upstream accepted the reserved index and the read
+   surfaced in `pvmp3_get_main_data_size()`.
 2. The "header complete" floor is lowered from `SYNC_WORD_LNGTH + 21` (32 bytes)
    to 5. The 32-byte floor rejected every valid frame shorter than 32 bytes; the
    smallest Layer III frame is 24 bytes (8 kbps MPEG2 at 24 kHz; 22.05 kHz gives
@@ -466,8 +519,8 @@ Upstream decodes Layer III only and rejects every other layer with
 `CONFIG_MICRO_MP3_LAYER12`, off by default). Without it, `pvmp3_layer12.cpp`
 compiles to nothing and `pvmp3_framedecoder()` rejects any layer but III right
 after the header, as upstream did. MPEG 2.5 defines Layer III only, so its Layer I
-and II headers stay unsupported, as do free format (bitrate index 0) and the
-reserved layer.
+and II headers stay unsupported, as does the reserved layer. Free format
+(bitrate index 0) is handled as in Layer III (see the free format entry).
 
 Neither layer has Huffman coding, a bit reservoir or an MDCT: decoding is bit
 allocation, scalefactors and requantization, then the same polyphase synthesis
@@ -534,8 +587,9 @@ multichannel Layer II stream decodes as its backward-compatible stereo mix.
 - `pvmp3_framedecoder()` rejects unsupported layers right after the header
   (layers 1-3 are decoded; MPEG 2.5: layer 3 only), so upstream's final
   `UNSUPPORTED_LAYER` branch is removed. For a Layer I or II frame it returns
-  `UNSUPPORTED_FREE_BITRATE` (free format) or `NO_ENOUGH_MAIN_DATA_ERROR`
-  (frame incomplete) before reading the CRC word, dispatches to
+  `UNSUPPORTED_FREE_BITRATE` (free format with no length given) or
+  `NO_ENOUGH_MAIN_DATA_ERROR` (frame incomplete) before reading the CRC word,
+  dispatches to
   `pvmp3_decode_layer1()` / `pvmp3_decode_layer2()`, and reports the layer's
   bitrate table. `outputFrameSize` is `blocks * 32 * blockSteps` per channel.
   The pending output is described by a new `synthBlockSteps` (18, or 12 for

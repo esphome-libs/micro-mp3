@@ -115,21 +115,22 @@ jobs:
       - name: Build
         run: cmake --build build
 
-  # Both builds of the optional Layer I and II decoding: on (its tests) and
-  # off (the default; Layer I and II streams must be rejected)
+  # Every combination of the optional Layer I and II and free-format decoding:
+  # on (its tests) and off (the default; such streams must be rejected)
   test:
-    name: Test (Layer I/II ${{ matrix.layer12 }})
+    name: Test (Layer I/II ${{ matrix.layer12 }}, free format ${{ matrix.free_format }})
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         layer12: [ON, OFF]
+        free_format: [ON, OFF]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Configure CMake
-        run: cmake -B tests/build -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON -DMICRO_MP3_LAYER12=${{ matrix.layer12 }} tests
+        run: cmake -B tests/build -DENABLE_SANITIZERS=ON -DENABLE_WERROR=ON -DMICRO_MP3_LAYER12=${{ matrix.layer12 }} -DMICRO_MP3_FREE_FORMAT=${{ matrix.free_format }} tests
 
       - name: Build tests
         run: cmake --build tests/build
@@ -189,9 +190,19 @@ jobs:
 
       # Decodes every Layer I/II/III vector with output buffers smaller than an MP3
       # frame (1 to frame-minus-1 frames, plus 37-byte input chunks; see partial.cpp),
-      # sanitized, and requires PCM byte-identical to the whole-frame decode.
+      # sanitized, and requires PCM byte-identical to the whole-frame decode, and
+      # polled decodes (a call with no input after every chunk) identical to the
+      # unpolled ones.
       - name: Build and run partial-output check
         run: ./tests/conformance/run_conformance.sh --partial
+
+      # The same check without Layer I and II decoding
+      - name: Build and run partial-output check, Layer III only
+        run: MICRO_MP3_LAYER12=OFF ./tests/conformance/run_conformance.sh --partial
+
+      # And without free format either, the library's default configuration
+      - name: Build and run partial-output check, default configuration
+        run: MICRO_MP3_LAYER12=OFF MICRO_MP3_FREE_FORMAT=OFF ./tests/conformance/run_conformance.sh --partial
 
   fuzz:
     name: Fuzz build
@@ -280,12 +291,14 @@ jobs:
           if [[ "$BUILD" == *_layer12 ]]; then
             # ESP-IDF also adds each defaults file's .<target> variant
             mkdir -p build
-            echo "CONFIG_MICRO_MP3_LAYER12=y" > build/layer12.defaults
+            # Free format too, so that all optional decoding builds for a target
+            printf 'CONFIG_MICRO_MP3_LAYER12=y\nCONFIG_MICRO_MP3_FREE_FORMAT=y\n' > build/layer12.defaults
             extra+=("-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;build/layer12.defaults")
           fi
           idf.py -B "build/$BUILD" -DSDKCONFIG="build/$BUILD/sdkconfig" "${extra[@]}" set-target "${BUILD%%_*}" build
           if [[ "$BUILD" == *_layer12 ]]; then
             grep -q '^CONFIG_MICRO_MP3_LAYER12=y' "build/$BUILD/sdkconfig"
+            grep -q '^CONFIG_MICRO_MP3_FREE_FORMAT=y' "build/$BUILD/sdkconfig"
           fi
           ccache --show-stats
           # ccache refreshes an entry's timestamp on every hit, so this drops what the build no

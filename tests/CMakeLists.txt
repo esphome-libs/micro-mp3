@@ -30,9 +30,11 @@ if(ENABLE_SANITIZERS)
 endif()
 
 # Build micro-mp3 as a standard host library
-# Layer I and II decoding is off by default in the library; build it here so
-# it is exercised (pass -DMICRO_MP3_LAYER12=OFF for the default configuration)
+# Layer I and II and free-format decoding are off by default in the library;
+# build them here so they are exercised (pass -DMICRO_MP3_LAYER12=OFF and
+# -DMICRO_MP3_FREE_FORMAT=OFF for the default configuration)
 option(MICRO_MP3_LAYER12 "Decode MPEG Layer I and II" ON)
+option(MICRO_MP3_FREE_FORMAT "Decode free-format streams" ON)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/.. micro-mp3-build)
 
 add_executable(test_mp3_decoder test_mp3_decoder.cpp)
@@ -62,6 +64,10 @@ foreach(fixture
     sine_mono_8000.mp3
     sine_stereo_44100_vbr.mp3
     sine_stereo_44100_noxing.mp3
+    sine_stereo_44100_free.mp3
+    sine_mono_22050_free.mp3
+    sine_mono_44100_free16.mp3
+    sine_stereo_32000_free640.mp3
     sine_mono_44100_crc.mp3
     sine_stereo_44100_l2.mp2
     sine_mono_24000_l2.mp2
@@ -80,6 +86,7 @@ add_test(NAME symbol_prefix
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_prefix.cmake)
 
 set(DECODER_TESTS
+    free_format_patterns
     stream_info_contract
     chunked_invariance
     decode_accuracy
@@ -112,6 +119,14 @@ if(MICRO_MP3_LAYER12)
     )
 else()
     list(APPEND DECODER_TESTS layer12_disabled)
+endif()
+if(MICRO_MP3_FREE_FORMAT)
+    list(APPEND DECODER_TESTS free_format)
+    if(MICRO_MP3_LAYER12)
+        list(APPEND DECODER_TESTS layer12_free_format)
+    endif()
+else()
+    list(APPEND DECODER_TESTS free_format_disabled)
 endif()
 
 foreach(test_name IN LISTS DECODER_TESTS)

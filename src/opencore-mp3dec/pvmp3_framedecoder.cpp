@@ -190,6 +190,30 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     }
 
     /*
+     * microMP3 ADDITION: a free-format header (bitrate index 0) gives no frame
+     * length. The caller measures it and passes it in freeFormatFrameLength;
+     * the frame is rejected if it did not. From here on the frame decodes like
+     * any other: the length takes the place of the one the bitrate table would
+     * give (pvmp3_get_main_data_size(), pvmp3_layer12_frame_length()).
+     */
+    if (IS_FREE_FORMAT(info))
+    {
+        /*
+         * The length is bounded as a table bitrate's always is. A Layer III
+         * frame's main data plus the 511-byte bit reservoir must fit the
+         * BUFSIZE main-data ring. A Layer I or II frame is unpacked into that
+         * buffer, and its bit reader loads one word past the frame.
+         */
+        int32 max_length = (info->layer_description == 3) ? (BUFSIZE - 512) : (BUFSIZE - 4);
+        if (pExt->freeFormatFrameLength <= 0 || pExt->freeFormatFrameLength > max_length)
+        {
+            pExt->outputFrameSize = 0;
+            return UNSUPPORTED_FREE_BITRATE;
+        }
+        info->free_frame_length = pExt->freeFormatFrameLength;
+    }
+
+    /*
      * microMP3 FIX: reject a frame whose buffer cannot hold the header, the
      * optional CRC, and the full side information before pvmp3_get_side_info
      * reads them. The completeness check further down (predicted_frame_size vs
@@ -635,20 +659,21 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
         }  /*   for (gr=0;gr<Max_gr;gr++)  */
 
-        /* skip ancillary data */
-        if (info->bitrate_index > 0)
-        { /* if not free-format */
+        /*
+         * skip ancillary data
+         *
+         * microMP3 CHANGE: upstream skipped it only for a frame that is not
+         * free format, whose length it did not know. A free-format frame's
+         * length now comes from the caller, so predicted_frame_size holds it
+         * and its ancillary data is skipped too.
+         */
+        int32 ancillary_data_lenght = pVars->predicted_frame_size << 3;
 
-            int32 ancillary_data_lenght = pVars->predicted_frame_size << 3;
+        ancillary_data_lenght  -= pVars->inputStream.usedBits;
 
-            ancillary_data_lenght  -= pVars->inputStream.usedBits;
-
-            /* skip ancillary data */
-            if (ancillary_data_lenght > 0)
-            {
-                pVars->inputStream.usedBits += ancillary_data_lenght;
-            }
-
+        if (ancillary_data_lenght > 0)
+        {
+            pVars->inputStream.usedBits += ancillary_data_lenght;
         }
 
         /*
@@ -667,14 +692,27 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     pExt->totalNumberOfBitsUsed += pVars->inputStream.usedBits;
     pExt->version = info->version_x;
     pExt->samplingRate = mp3_s_freq[info->version_x][info->sampling_frequency];
-#ifdef MICRO_MP3_LAYER12
-    pExt->bitRate = (info->layer_description == 3) ?
-                    mp3_bitrate[pExt->version][info->bitrate_index] :
-                    pvmp3_layer12_bitrate(info->layer_description, info->version_x,
-                                          info->bitrate_index);
-#else
-    pExt->bitRate = mp3_bitrate[pExt->version][info->bitrate_index];
+    /*
+     * microMP3 CHANGE: a free-format frame's bitrate comes from its length
+     * (the bitrate table has no entry for bitrate index 0).
+     */
+#ifdef MICRO_MP3_FREE_FORMAT
+    if (IS_FREE_FORMAT(info))
+    {
+        pExt->bitRate = pvmp3_free_format_bitrate(info);
+    }
+    else
 #endif
+    {
+#ifdef MICRO_MP3_LAYER12
+        pExt->bitRate = (info->layer_description == 3) ?
+                        mp3_bitrate[pExt->version][info->bitrate_index] :
+                        pvmp3_layer12_bitrate(info->layer_description, info->version_x,
+                                              info->bitrate_index);
+#else
+        pExt->bitRate = mp3_bitrate[pExt->version][info->bitrate_index];
+#endif
+    }
 
 
     /*
@@ -802,7 +840,7 @@ void fillMainDataBuf(void  *pMem, int32 temp)
      * pvmp3 was written assuming pInputBuffer is a BUFSIZE-byte circular buffer,
      * so the original code only bounds-checks against BUFSIZE. The micro-mp3
      * wrapper hands pvmp3 either a caller-owned slice (zero-copy direct path)
-     * or the 1792-byte internal buffer; in both cases BUFSIZE is an overcommit
+     * or its internal buffer; in both cases BUFSIZE is an overcommit
      * and adversarial side-info can drive offset+temp past the real allocation.
      * Clamp temp so no read ever reaches past inputBufferCurrentLength. Downstream
      * Huffman/dequant parsing will then produce a garbage-data error we report
@@ -826,8 +864,7 @@ void fillMainDataBuf(void  *pMem, int32 temp)
      *  micro-mp3 wrapper instead hands pvmp3 a flat, non-circular slice: the
      *  clamp above bounds temp to inputBufferCurrentLength - offset, and the
      *  wrapper never sets inputBufferCurrentLength above MP3_INPUT_BUFFER_SIZE
-     *  (1792) or one frame (<= 1729, a Layer II frame; this path is Layer III
-     *  only, whose frames stay <= 1441), both below BUFSIZE (2048). So
+     *  or one frame, both below BUFSIZE (see pvmp3_dec_defs.h). So
      *  (offset + temp) < BUFSIZE always holds and the input read never wraps.
      *  The upstream input-wrapping branch was therefore dead -- and wrong for a
      *  flat buffer anyway -- so it is removed. The main-data ring still wraps,
@@ -856,7 +893,7 @@ uint8 * ptr = pVars->inputStream.pBuffer + offset;
          * ptr[0..temp-1] is contiguous and temp < BUFSIZE, the write spans
          * the ring at most once: copy the tail of the ring, then the part
          * that wraps to the front. Two bulk copies of exactly `temp` source
-         * bytes total. With BUFSIZE = 2048 this wrap is common, so keeping
+         * bytes total. With a BUFSIZE of 2048 this wrap is common, so keeping
          * it a memcpy (rather than a byte loop) matters.
          *
          * microMP3 FIX: upstream's unrolled two-at-a-time loop pre-read a

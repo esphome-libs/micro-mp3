@@ -74,6 +74,7 @@ Input
 #include "pvmp3_crc.h"
 #include "pvmp3_getbits.h"
 #include "pvmp3_seek_synch.h"
+#include "pvmp3_tables.h"
 
 
 /*----------------------------------------------------------------------------
@@ -196,8 +197,15 @@ ERROR_CODE pvmp3_decode_header(tmp3Bits  *inputStream,
      * indexing it with 15 is a guaranteed out-of-bounds read and was
      * reached via pvmp3_get_main_data_size on an adversarial stream.
      * Found by UBSan fuzzing.
+     *
+     * microMP3 CHANGE: with MICRO_MP3_FREE_FORMAT, free format (bitrate_index
+     * 0) is not rejected here. Its frame length comes from the caller instead
+     * (tPVMP3DecoderExternal.freeFormatFrameLength), and pvmp3_framedecoder()
+     * rejects a free-format frame the caller gave no length for.
      */
-    if (!info->bitrate_index || info->bitrate_index == 15 || info->sampling_frequency == 3)
+    info->free_frame_length = 0;
+    if ((!info->bitrate_index && !IS_FREE_FORMAT(info)) || info->bitrate_index == 15 ||
+            info->sampling_frequency == 3)
     {
         err = UNSUPPORTED_FREE_BITRATE;
     }
@@ -205,3 +213,41 @@ ERROR_CODE pvmp3_decode_header(tmp3Bits  *inputStream,
     return(err);
 }
 
+
+#ifdef MICRO_MP3_FREE_FORMAT
+/*
+ * microMP3 ADDITION: a frame holds samples_per_frame / 8 bytes per (bit/s per
+ * Hz) of bitrate: 1152 / 8 = 144 for Layer II and MPEG-1 Layer III, 72 for
+ * MPEG-2/2.5 Layer III, and 384 / 8 = 48 for Layer I. Inverted here for the
+ * bitrate of a free-format frame, whose length is known instead.
+ */
+int32 pvmp3_free_format_bitrate(const mp3Header *info)
+{
+    int32 padding_bytes = info->padding ? ((info->layer_description == 1) ? 4 : 1) : 0;
+    int32 bytes = info->free_frame_length - padding_bytes;
+    if (bytes <= 0 || info->version_x < MPEG_1 || info->version_x > MPEG_2_5 ||
+            info->sampling_frequency < 0 || info->sampling_frequency > 2)
+    {
+        return 0;
+    }
+
+    int32 bytes_per_kbps_khz;
+    if (info->layer_description == 1)
+    {
+        bytes_per_kbps_khz = 48;
+    }
+    else if (info->layer_description == 2 || info->version_x == MPEG_1)
+    {
+        bytes_per_kbps_khz = 144;
+    }
+    else
+    {
+        bytes_per_kbps_khz = 72;
+    }
+
+    /* pvmp3_framedecoder() bounds the length by BUFSIZE (4096) and the rate is
+     * at most 48000, so the product fits an int32 */
+    int32 den = bytes_per_kbps_khz * 1000;
+    return (bytes * mp3_s_freq[info->version_x][info->sampling_frequency] + (den >> 1)) / den;
+}
+#endif

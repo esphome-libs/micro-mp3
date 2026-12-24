@@ -67,9 +67,11 @@ if(APPLE)
 endif()
 
 # Build micro-mp3 as a host library (same pattern as tests/CMakeLists.txt).
-# Layer I and II decoding is off by default in the library; build it here so
-# it is exercised (pass -DMICRO_MP3_LAYER12=OFF for the default configuration)
+# Layer I and II and free-format decoding are off by default in the library;
+# build them here so they are exercised (pass -DMICRO_MP3_LAYER12=OFF and
+# -DMICRO_MP3_FREE_FORMAT=OFF for the default configuration)
 option(MICRO_MP3_LAYER12 "Decode MPEG Layer I and II" ON)
+option(MICRO_MP3_FREE_FORMAT "Decode free-format streams" ON)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../.. micro-mp3-build)
 
 # --- MP3 streaming fuzzer ----------------------------------------------------

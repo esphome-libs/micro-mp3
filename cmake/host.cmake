@@ -40,6 +40,11 @@ function(mp3_configure_host TARGET SOURCE_DIR)
         target_compile_definitions(${TARGET} PUBLIC MICRO_MP3_LAYER12)
     endif()
 
+    # Optional free-format decoding. PUBLIC so that consumers can tell.
+    if(MICRO_MP3_FREE_FORMAT)
+        target_compile_definitions(${TARGET} PUBLIC MICRO_MP3_FREE_FORMAT)
+    endif()
+
     # Optimization flags. Drop to -O1 under sanitizers so ASan/UBSan reports
     # map cleanly back to source lines; -O2 inlining/reordering otherwise
     # muddies the diagnostics. Otherwise use -O2. The per-file -Os tuning the

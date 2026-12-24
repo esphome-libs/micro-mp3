@@ -64,4 +64,16 @@ menu "microMP3 Decoder"
             buffer. Off, Layer I and II frames are not recognized: the decoder
             skips them as it skips any other non-MP3 data.
 
+    config MICRO_MP3_FREE_FORMAT
+        bool "Decode free-format streams"
+        default n
+        help
+            Also decode free-format streams (bitrate index 0, as written by
+            lame --freeformat), whose headers give no bitrate or frame length.
+            They are very rare.
+
+            Adds about 3.7 KB of flash (ESP32-S3) and 3.4 KB of RAM. Off,
+            free-format frames are not recognized: the decoder skips them as
+            it skips any other non-MP3 data.
+
 endmenu

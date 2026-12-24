@@ -17,6 +17,7 @@ Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from Open
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback.
 - **MPEG version support**: MPEG 1 (44.1/48/32kHz), MPEG 2 (22.05/24/16kHz), and MPEG 2.5 (11.025/12/8kHz) Layer III
 - **Optional Layer I and II**: MPEG 1 and MPEG 2 Layer I (`.mp1`) and Layer II (`.mp2`, as in DAB and DVB broadcast audio), off by default (see [Layer I and II](#layer-i-and-ii))
+- **Optional free format**: Streams whose headers carry no bitrate (bitrate index 0, as `lame --freeformat` writes), off by default (see [Free Format](#free-format))
 - **VBR compatible**: Bitrate reported per-frame from decoded header data
 - **Probe on first frame**: Stream format (sample rate, channel count, bitrate) determined automatically from the first decoded frame before any PCM is written to the caller's buffer
 - **Built-in equalizer**: 7 preset EQ modes (flat, bass boost, rock, pop, jazz, classical, talk) applied in the frequency domain. Switchable per-frame.
@@ -103,7 +104,7 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `get_channels()` | Output channel count: 1 (mono) or 2 (stereo); 0 until first decode |
 | `get_bit_depth()` | Always 16 |
 | `get_bytes_per_sample()` | Always 2 |
-| `get_bitrate()` | Bitrate in kbps (e.g., 128); may vary frame-to-frame for VBR |
+| `get_bitrate()` | Bitrate in kbps (e.g., 128); may vary frame-to-frame for VBR. For [free format](#free-format), the bitrate the measured frame length gives, rounded to the nearest kbps |
 | `get_version()` | MPEG version: `MP3_MPEG1`, `MP3_MPEG2`, or `MP3_MPEG2_5` |
 | `get_layer()` | MPEG audio layer: 1, 2, or 3 (always 3 unless built with Layer I and II; 0 until first decode) |
 | `get_samples_per_frame()` | PCM samples per channel per frame (1152 for Layer II and MPEG1 Layer III, 576 for MPEG2/2.5 Layer III, 384 for Layer I; 0 until first decode) |
@@ -136,11 +137,31 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 | `MP3_MAX_SAMPLES_PER_FRAME` | 1152 | Max PCM samples per channel per frame (Layer II, MPEG1 Layer III) |
 | `MP3_MAX_OUTPUT_CHANNELS` | 2 | Max output channels |
 | `MP3_MIN_OUTPUT_BUFFER_BYTES` | 4608 | Recommended output buffer size (1152 x 2ch x 2 bytes): takes a whole MP3 frame of any stream per call. Despite the name, not the minimum, which is one frame |
-| `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size; holds the largest frame (1441 bytes). 1792 when built with Layer I and II, for MPEG1 Layer II's 1729-byte frames |
+| `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size; holds the largest frame (1441 bytes). 1792 when built with Layer I and II, for MPEG1 Layer II's 1729-byte frames; 2920 when built with free format, for frames of up to 2882 bytes |
 
 ### Joining a Stream Partway
 
 Random bytes sometimes look like a frame header. So the stream's first header, and any header that would change the stream's format (layer, MPEG version, sample rate or channel count), is accepted only when the 4 bytes after its frame are a header of the same format or the start of a tag. Joining a radio stream mid-frame, or losing bytes mid-stream, then does not report a false format, decode a frame of junk, or report `MP3_STREAM_INFO_CHANGED` for the real one. `MP3_STREAM_INFO_READY` therefore needs the input to reach 4 bytes past the first frame; when a call's input is shorter, the frame is copied into the internal buffer and reported later. A one-frame input is reported by the first call with no input (see "Drain after the last input" under [Small Output Buffers](#small-output-buffers)). A format change still unconfirmed when the input ends is not taken: the stream ends with `MP3_OK`, as with other trailing junk.
+
+### Free Format
+
+Free-format decoding is compiled out unless `CONFIG_MICRO_MP3_FREE_FORMAT` is set (see [Optional Formats](#optional-formats)). Off, free-format frames are skipped like any other non-MP3 data, and the rest of this section does not apply.
+
+A free-format header (bitrate index 0, as `lame --freeformat` writes) gives no frame length, so the decoder measures it once per stream: the distance to the next header with the same layer, MPEG version, protection bit, sample rate and channel count, also free format. Later frames decode like any other, zero-copy too when the input holds the 4 bytes after the frame, and `get_bitrate()` returns the bitrate the length gives.
+
+| Layer | Bitrates decoded |
+| ----- | ---------------- |
+| III | From 8 kbps up to 640, the highest lame writes, at sample rates from 16 kHz; up to 480 at 12 kHz, 441 at 11.025 kHz and 320 at 8 kHz (frames of up to 2882 bytes) |
+| I, II | Up to the layer's highest standard bitrate (MPEG 1: 448 kbps for Layer I, 384 for Layer II; MPEG 2: 256 and 160), except Layer II at 32 kHz, which ends at about 324 |
+
+Random bytes repeat a header-like pattern now and then, so one matching header is not enough. The decoder also checks the side information of Layer III frames (and its CRC, if there is one) and that several frames in a row have the same length. `MP3_STREAM_INFO_READY` for a free-format stream can therefore need up to `MP3_INPUT_BUFFER_SIZE` bytes of input, usually about three frames, and some very short inputs give no audio: a free-format input needs three frames, or two and a tag. Two are enough if they are at least 2917 bytes together (about 447 kbps at 44.1 kHz).
+
+Ordinary streams decode the same with free format built in: while a header-like pattern is undecided, a standard frame wins once the header after it confirms it (see [Joining a Stream Partway](#joining-a-stream-partway)), or at once if it has the current stream's format. The costs are memory and flash (see [Optional Formats](#optional-formats)) and more CPU time to skip non-MP3 data: about 20% more, or several times as much if the input comes in pieces of a few bytes, since a possible free-format header is measured again with each piece.
+
+If bytes are lost or damaged in a free-format stream, it resumes with the length already measured. A free-format stream of the same format but another bitrate may also follow (joined files): when a frame ends on no header, and the stream does not go on at the known length either, the frame is measured again. Two things can cost the frame next to them:
+
+- Bytes after the last frame that start no frame or tag, fewer than `MP3_INPUT_BUFFER_SIZE`.
+- A join where the frames get longer, if the caller polls with empty calls between pieces of input.
 
 ### Small Output Buffers
 
@@ -223,11 +244,16 @@ Decoder state memory can be configured with four placement options. The three PS
 
 The default is `CONFIG_MICRO_MP3_PREFER_PSRAM` when `SPIRAM` is enabled and `CONFIG_MICRO_MP3_INTERNAL_ONLY` otherwise. Prefer PSRAM conserves internal RAM at a slight performance cost; prefer internal RAM for better decode throughput when RAM is plentiful.
 
-### Layer I and II
+### Optional Formats
 
 | Option | Description |
 | ------ | ----------- |
 | `CONFIG_MICRO_MP3_LAYER12` | Also decode MPEG 1 and MPEG 2 Layer I and Layer II (off by default) |
+| `CONFIG_MICRO_MP3_FREE_FORMAT` | Also decode free-format streams (off by default) |
+
+Free-format streams are very rare, so their decoding is compiled out unless `CONFIG_MICRO_MP3_FREE_FORMAT` is set; host builds use the CMake option `-DMICRO_MP3_FREE_FORMAT=ON`. It adds about 3.7 KB of flash on the ESP32-S3 and 3.4 KB of RAM, or 3.1 KB on top of Layers I and II (a 4096-byte bit reservoir in place of 2048, and `MP3_INPUT_BUFFER_SIZE` grows to 2920 bytes), and applies to every layer that is built in. See [Free Format](#free-format).
+
+#### Layer I and II
 
 MP3 is Layer III. Layer I (`.mp1`) and Layer II (`.mp2`, used in DAB and DVB broadcast audio) are rarely needed, so their decoding is compiled out unless `CONFIG_MICRO_MP3_LAYER12` is set; host builds use the CMake option `-DMICRO_MP3_LAYER12=ON`. It adds about 5.5 KB of flash on the ESP32-S3 and 256 bytes of RAM (`MP3_INPUT_BUFFER_SIZE` grows from 1536 to 1792 bytes). Off, Layer I and II frames are skipped like any other non-MP3 data, and the decoder behaves as a Layer III-only build.
 
@@ -237,7 +263,7 @@ Layers I and II make more byte patterns valid frame headers, so junk in a Layer 
 
 ### Arduino (PlatformIO)
 
-The Arduino framework in PlatformIO is community-supported and untested in CI. It needs Arduino-ESP32 3.x, which is built on ESP-IDF 5; Arduino-ESP32 2.x is built on ESP-IDF 4.4 and stops at the version check. With no Kconfig there, set the options above as defines in the project's `build_flags` (e.g. `-DMICRO_MP3_LAYER12`).
+The Arduino framework in PlatformIO is community-supported and untested in CI. It needs Arduino-ESP32 3.x, which is built on ESP-IDF 5; Arduino-ESP32 2.x is built on ESP-IDF 4.4 and stops at the version check. With no Kconfig there, set the options above as defines in the project's `build_flags` (e.g. `-DMICRO_MP3_LAYER12` or `-DMICRO_MP3_FREE_FORMAT`).
 
 ## Performance
 
@@ -270,15 +296,15 @@ Each stream decodes on a single thread. Running a second stream on the other cor
 
 | Allocation | Size | Notes |
 | ---------- | ---- | ----- |
-| Decoder state | ~20.9KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default |
-| Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II) |
+| Decoder state | ~20.9KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default. ~22.9KB with free format |
+| Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II, 2920 with free format) |
 | PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) recommended, down to 4 bytes for stereo (see [Small Output Buffers](#small-output-buffers)) |
 
-Total internal allocation: ~22.4KB (decoder state + input buffer), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
+Total internal allocation: ~22.4KB (decoder state + input buffer; ~25.8KB with free format), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests
@@ -286,9 +312,9 @@ cmake -DENABLE_SANITIZERS=ON -B build && cmake --build build
 (cd build && ctest --output-on-failure)
 ```
 
-The test, conformance, fuzz and `mp3_to_wav` builds turn on Layer I and II decoding (`MICRO_MP3_LAYER12`) so it is exercised; configure the tests with `-DMICRO_MP3_LAYER12=OFF` to test the default build, where Layer I and II streams must be rejected. CI runs both.
+The test, conformance, fuzz and `mp3_to_wav` builds turn on Layer I and II (`MICRO_MP3_LAYER12`) and free-format (`MICRO_MP3_FREE_FORMAT`) decoding so they are exercised; configure the tests with `-DMICRO_MP3_LAYER12=OFF -DMICRO_MP3_FREE_FORMAT=OFF` to test the default build, where such streams must be rejected. CI runs every combination.
 
-Fixtures are checked into `tests/data/`; regenerate them with `tests/generate_test_data.sh` (needs ffmpeg with libmp3lame). The host tool can also be run directly under AddressSanitizer and UBSan:
+Fixtures are checked into `tests/data/`; regenerate them with `tests/generate_test_data.sh` (needs ffmpeg with libmp3lame and the lame CLI). The host tool can also be run directly under AddressSanitizer and UBSan:
 
 ```bash
 cd host_examples/mp3_to_wav

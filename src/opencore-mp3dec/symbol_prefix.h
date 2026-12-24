@@ -51,6 +51,7 @@
 #define pvmp3_dequantize_sample mmp3_pvmp3_dequantize_sample
 #define pvmp3_equalizer mmp3_pvmp3_equalizer
 #define pvmp3_framedecoder mmp3_pvmp3_framedecoder
+#define pvmp3_free_format_bitrate mmp3_pvmp3_free_format_bitrate
 #define pvmp3_get_main_data_size mmp3_pvmp3_get_main_data_size
 #define pvmp3_get_scale_factors mmp3_pvmp3_get_scale_factors
 #define pvmp3_get_side_info mmp3_pvmp3_get_side_info

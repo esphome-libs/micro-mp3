@@ -38,6 +38,7 @@
 #include <stddef.h>
 
 #include "pvmp3_crc.h"
+#include "pvmp3_decode_header.h"
 #include "pvmp3_getbits.h"
 #include "pvmp3_poly_phase_synthesis.h"
 #include "pvmp3_tables.h"
@@ -242,6 +243,19 @@ static int32 l2_select_table(const mp3Header *info, int32 num_channels)
         return 4;
     }
 
+#ifdef MICRO_MP3_FREE_FORMAT
+    /*
+     * Free format uses the high-rate table whatever its frame length gives
+     * (Table B.2a at 48 kHz, B.2b at 44.1 and 32 kHz), as TwoLAME writes it
+     * and libmad and minimp3 read it
+     */
+    if (IS_FREE_FORMAT(info))
+    {
+        return (info->sampling_frequency == 1) ? 0 : 1;
+    }
+#endif
+
+    /* The table follows the bitrate per channel */
     int32 rate = l12_bitrate[1][0][info->bitrate_index];
     if (num_channels == 2)
     {
@@ -561,6 +575,12 @@ int32 pvmp3_layer12_bitrate(int32 layer, int32 version_x, int32 bitrate_index)
 
 int32 pvmp3_layer12_frame_length(const mp3Header *info)
 {
+    /* microMP3: a free-format frame's length came from the caller */
+    if (IS_FREE_FORMAT(info))
+    {
+        return (info->free_frame_length > 0) ? info->free_frame_length : 0;
+    }
+
     int32 bitrate = pvmp3_layer12_bitrate(info->layer_description, info->version_x,
                                           info->bitrate_index);
     if (bitrate == 0 || info->sampling_frequency > 2)

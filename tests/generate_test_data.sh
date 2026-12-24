@@ -5,13 +5,13 @@
 # encoder installed; rerun this script only when the fixture set needs to
 # change. Each stereo fixture carries a distinct tone per channel so a
 # channel-swap regression is detectable, and the set spans MPEG1/2/2.5,
-# mono/stereo, CBR/VBR, Xing-present/absent, and Layer II to exercise the
-# wrapper's distinct frame paths. No common encoder writes Layer I; the Layer I
+# mono/stereo, CBR/VBR, Xing-present/absent, free format, and Layer II to
+# exercise the wrapper's distinct frame paths. No common encoder writes Layer I; the Layer I
 # tests build their frames in the test itself.
 #
 # Requires: ffmpeg with libmp3lame (tone generation + MP3 encoding; its native
 # mp2 encoder makes the Layer II fixtures) and the lame CLI (only it exposes -p
-# CRC protection, for the crc fixture).
+# CRC protection and --freeformat, for the crc and free-format fixtures).
 
 set -euo pipefail
 
@@ -27,7 +27,7 @@ if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libmp3lame; then
     exit 1
 fi
 if ! command -v lame >/dev/null 2>&1; then
-    echo "error: lame not on PATH (needed for the CRC-protected fixture)" >&2
+    echo "error: lame not on PATH (needed for the CRC and free-format fixtures)" >&2
     exit 1
 fi
 
@@ -84,13 +84,43 @@ gen_stereo sine_stereo_44100_vbr.mp3 44100 500 1700 2 -q:a 4
 gen_stereo sine_stereo_44100_noxing.mp3 44100 500 1700 2 -b:a 128k -write_xing 0
 
 # MPEG1 mono CBR with CRC protection (lame -p): every frame carries a CRC-16
-# over the header and side info, exercising set_crc_enabled(). ffmpeg's
+# over the header and side info, exercising the CRC check. ffmpeg's
 # libmp3lame wrapper does not expose protection, so encode via the lame CLI.
 ffmpeg -hide_banner -loglevel error -y \
     -f lavfi -i "sine=frequency=600:sample_rate=44100:duration=1.5" \
     data/crc_tmp.wav
 lame --quiet -p -b 128 data/crc_tmp.wav data/sine_mono_44100_crc.mp3
 rm -f data/crc_tmp.wav
+
+# Free format (bitrate index 0, the frame length is not in the header), lame
+# --freeformat at bitrates no table holds. MPEG1 stereo at 150 kbps: 489- and
+# 490-byte frames (padding), with a free-format Info/LAME frame. MPEG2 mono at
+# 40 kbps: 130- and 131-byte frames, too short for lame to write an Info frame.
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=500:sample_rate=44100:duration=2" \
+    -f lavfi -i "sine=frequency=1700:sample_rate=44100:duration=2" \
+    -filter_complex "[0:a][1:a]join=inputs=2:channel_layout=stereo[a]" \
+    -map "[a]" data/free_tmp.wav
+lame --quiet --freeformat -b 150 --noreplaygain data/free_tmp.wav data/sine_stereo_44100_free.mp3
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=440:sample_rate=22050:duration=1.5" \
+    data/free_tmp.wav
+lame --quiet --freeformat -b 40 --noreplaygain data/free_tmp.wav data/sine_mono_22050_free.mp3
+# MPEG1 mono at 16 kbps, below the lowest bitrate MPEG1 Layer III's table
+# holds (32): 52- and 53-byte frames, no Info frame
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=600:sample_rate=44100:duration=1.5" \
+    data/free_tmp.wav
+lame --quiet --freeformat -b 16 --resample 44.1 --noreplaygain data/free_tmp.wav data/sine_mono_44100_free16.mp3
+# Above the highest bitrate in the table (320), up to the highest lame writes:
+# 2880-byte frames at 640 kbps and 32 kHz, about the longest the decoder takes
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=500:sample_rate=32000:duration=1" \
+    -f lavfi -i "sine=frequency=1700:sample_rate=32000:duration=1" \
+    -filter_complex "[0:a][1:a]join=inputs=2:channel_layout=stereo[a]" \
+    -map "[a]" data/free_tmp.wav
+lame --quiet --freeformat -b 640 --noreplaygain data/free_tmp.wav data/sine_stereo_32000_free640.mp3
+rm -f data/free_tmp.wav
 
 # Layer II (ffmpeg's native mp2 encoder; no Xing/Info frame, no gapless data).
 # MPEG1 stereo, and MPEG2 LSF mono (1152 samples per frame at both).

@@ -37,7 +37,8 @@ endfunction()
 # there and causes spills, so these files are built without it; the pass after
 # allocation still schedules them. pvmp3_mdct_18.cpp is left out on purpose: it
 # spills less without that pass, but runs slower. The MPEG-2 stereo code is large
-# and seldom hot, so it is built for size.
+# and seldom hot, and the wrapper (mp3_decoder.cpp) is control code that runs a
+# few times per frame, so both are built for size.
 #
 # set_source_files_properties needs TARGET_DIRECTORY so the property lands in the
 # scope where TARGET was defined: under ESP-IDF the component library is created
@@ -79,6 +80,12 @@ function(mp3_set_per_file_optimization TARGET OPENCORE_DIR)
             PROPERTIES COMPILE_OPTIONS "-Os"
         )
     endforeach()
+    get_filename_component(_mp3_src_dir "${OPENCORE_DIR}" DIRECTORY)
+    set_source_files_properties(
+        "${_mp3_src_dir}/mp3_decoder.cpp"
+        TARGET_DIRECTORY ${TARGET}
+        PROPERTIES COMPILE_OPTIONS "-Os"
+    )
 endfunction()
 
 # ==============================================================================
@@ -118,6 +125,13 @@ function(mp3_configure_esp_idf COMPONENT_LIB COMPONENT_DIR)
     if(CONFIG_MICRO_MP3_LAYER12)
         target_compile_definitions(${COMPONENT_LIB} PUBLIC MICRO_MP3_LAYER12)
         message(STATUS "micro-mp3: Layer I and II decoding enabled")
+    endif()
+
+    # Optional free-format decoding via Kconfig. PUBLIC so that consumers can
+    # tell.
+    if(CONFIG_MICRO_MP3_FREE_FORMAT)
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC MICRO_MP3_FREE_FORMAT)
+        message(STATUS "micro-mp3: Free-format decoding enabled")
     endif()
 
     # Suppress warnings for old OpenCore C++ code

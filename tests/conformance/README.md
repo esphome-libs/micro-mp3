@@ -71,9 +71,11 @@ test robustness rather than accuracy:
 
 - `*sideinfo*`: corrupt side information; the decoder must stay alive and
   resynchronize, not match a reference.
-- `l3-he_free`, `l2-nonstandard-free_format` (Layer II),
-  `l2-nonstandard-fl1_fl2_ff` (Layer I): free format, rejected by design
-  (reported `NODATA`).
+- `l2-nonstandard-free_format`: free-format Layer II, made from `l2-fl10` by
+  zeroing each header's bitrate index without updating its CRC. Every frame
+  fails its CRC and is muted; minimp3, which made the reference, checks no
+  CRCs. Its audio is intact: a build patched to skip the CRC check matches
+  at 105.6 dB.
 - `*vbrtag-oob-read`: adversarial out-of-bounds-read regression vector
   (`NODATA`).
 
@@ -121,8 +123,8 @@ alignment:
 VECTOR                         RESULT
 l3-compl.bit    rate=48000 ch=1 dec/ch=248832 ref/ch=248832 errs=0 | PSNR@0=106.45 maxdiff@0=1 | off=0 PSNR=106.45 maxdiff=1 | bias=-0.0033 diffsum=-811 n=248832 | PASS
 ...
-Mean error over all gated vectors: -0.0064 LSB (7532160 samples, limit +/-0.02)
-RESULT: all 67 gated Layer I/II/III vectors >= 96 dB PSNR and <= 2 LSB peak; mean error -0.0064 LSB within +/-0.02
+Mean error over all gated vectors: -0.0066 LSB (7687484 samples, limit +/-0.02)
+RESULT: all 69 gated Layer I/II/III vectors >= 96 dB PSNR and <= 2 LSB peak; mean error -0.0066 LSB within +/-0.02
 ```
 
 `PASS`/`FAIL` is per the gate above. `NODATA` marks a stream this decoder does
@@ -139,25 +141,33 @@ for every vector, decodes with buffers of 1 frame (the minimum), 7, 32 (one
 polyphase synthesis time step), 33, 100, 441 (10 ms at 44.1 kHz) and 1 and 32
 frames short of an MP3 frame, plus a 33-frame buffer fed 37 input bytes at a
 time. Each must be byte-identical to the decode with a whole-frame buffer, fed
-the same way. Every decode drains the last frame's pending output with a null
-input.
+the same way. It also decodes with a call with no input after every chunk, as
+a caller that polls for output while its input arrives does: whole-frame and
+33-frame buffers fed 37 bytes at a time and a whole-frame buffer fed 5 bytes at
+a time, each byte-identical to the unpolled decode fed the same chunks. Every
+decode drains the last frame's pending output with a null input.
+
+With `MICRO_MP3_LAYER12=OFF` in the environment it builds without Layer I and
+II decoding (into `build-partial-l3only/`) and allows every Layer I and II
+vector to give no audio. `MICRO_MP3_FREE_FORMAT=OFF` does the same for free
+format (`-nofree`); both off is the library's default configuration.
 
 ```text
 VECTOR                                       RESULT
 l3-compl.bit                                 samples=248832 spf=1152 | PASS
 l3-nonstandard-id3v2-only.bit                | EMPTY
 ...
-RESULT: all 70 compared Layer I/II/III vectors byte-identical with small output buffers (13 skipped: no audio or rejected)
+RESULT: all 73 compared Layer I/II/III vectors byte-identical with small output buffers (10 skipped: no audio or rejected)
 ```
 
 `EMPTY` (the whole-frame decode produced no audio) and `REJECTED` (it returned
 a fatal decoder error) are skipped for the vectors expected to give no audio
-(`EXPECT_EMPTY_RE` in the script: free format, metadata-only and adversarial
-streams, `ILL2_overalloc2`, and `l3-nonstandard-big-iscf`, none of whose
-headers is followed by another), and fail any other vector. Anything else that
-does not end in `PASS`, including a crash, a sanitizer report, a timeout or any
-nonzero exit, fails the run, and so does a run in which no vector was
-compared.
+(`EXPECT_EMPTY_RE` in the script: metadata-only and adversarial streams, among
+them `l3-nonstandard-big-iscf`, junk dense with free-format header patterns that
+never line up for a run of frames, and `ILL2_overalloc2`), and fail any other
+vector. Anything else that does not end in `PASS`, including a crash, a
+sanitizer report, a timeout or any nonzero exit, fails the run, and so does a
+run in which no vector was compared.
 
 ## Diagnostics
 
@@ -178,7 +188,8 @@ of the gate.
 ## CI
 
 The `conformance` job in `.github/workflows/ci.yml` runs the gate on every push,
-and the `conformance-partial` job runs the partial-output check.
+and the `conformance-partial` job runs the partial-output check with all
+optional decoding, without Layer I and II, and in the default configuration.
 It caches the ~3 MB vector set keyed on the pinned `MINIMP3_REF` commit (read
 from the script so the key cannot drift from what gets checked out), so only a
 ref bump re-fetches.

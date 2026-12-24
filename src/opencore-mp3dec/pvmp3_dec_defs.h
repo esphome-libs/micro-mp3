@@ -95,7 +95,15 @@
 // bit reader's 3-byte prefetch, so the input-buffer mask remains a no-op
 // (mp3_decoder.cpp asserts MP3_INPUT_BUFFER_SIZE + 4 <= BUFSIZE). 2048 is the
 // smallest power of two satisfying both -- do not shrink it further.
+//
+// With MICRO_MP3_FREE_FORMAT a frame can be longer: up to 2882 bytes, what an
+// input buffer of 2920 has room for (lame's 640 kbps at 32 kHz takes 2880). The
+// window is then at most 2882 + 511 = 3393 bytes, so the next power of two covers both floors.
+#ifdef MICRO_MP3_FREE_FORMAT
+#define BUFSIZE   4096
+#else
 #define BUFSIZE   2048
+#endif
 
 #define CHAN           2
 #define GRAN           2
@@ -184,7 +192,24 @@ extern "C"
         int32 copyright;
         int32 original;
         int32 emphasis;
+        /*
+         * microMP3 ADDITION: the frame's length in bytes, padding included,
+         * when bitrate_index is 0 (free format), from
+         * tPVMP3DecoderExternal.freeFormatFrameLength; 0 otherwise.
+         */
+        int32 free_frame_length;
     } mp3Header;
+
+    /*
+     * microMP3 ADDITION: whether a header is free format. Always false in a
+     * build without MICRO_MP3_FREE_FORMAT, where pvmp3_decode_header() rejects
+     * such a header as upstream does; the free-format code then folds away.
+     */
+#ifdef MICRO_MP3_FREE_FORMAT
+#define IS_FREE_FORMAT(info)   ((info)->bitrate_index == 0)
+#else
+#define IS_FREE_FORMAT(info)   (false)
+#endif
 
 
     /* Layer III side information. */

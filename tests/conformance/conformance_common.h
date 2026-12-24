@@ -70,8 +70,12 @@ struct DecodeInfo {
 // the loop keeps calling with a null input until a call makes no progress: that
 // drains pending output, and decodes a frame the decoder held back when it
 // reported MP3_STREAM_INFO_CHANGED (which get_pending_samples() does not count).
+// polls adds a call with no input after every call that offers input, as a
+// caller does that polls for output while its input is still arriving; it must
+// not change the output.
 inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_t>& pcm,
-                       DecodeInfo& info, size_t output_frames = 0, size_t chunk = SIZE_MAX) {
+                       DecodeInfo& info, size_t output_frames = 0, size_t chunk = SIZE_MAX,
+                       bool polls = false) {
     micro_mp3::Mp3Decoder decoder;
 
     // Allocated at exactly the size passed to decode(), so ASan traps any write
@@ -89,9 +93,12 @@ inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_
     const uint8_t* ptr = bitstream.data();
     size_t remaining = bitstream.size();
     size_t window = chunk;
+    bool poll_turn = false;
 
     while (true) {
-        const size_t avail = std::min(window, remaining);
+        const bool poll = polls && poll_turn && remaining > 0;
+        poll_turn = !poll_turn;
+        const size_t avail = poll ? 0 : std::min(window, remaining);
         size_t consumed = 0;
         size_t samples = 0;
         const micro_mp3::Mp3Result result =
@@ -139,6 +146,9 @@ inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_
         ptr += consumed;
         remaining -= consumed;
 
+        if (poll) {
+            continue;  // A poll's progress decides neither the window nor the end
+        }
         if (consumed == 0 && samples == 0) {
             if (avail == remaining) {
                 break;  // need more data / end of stream

@@ -118,11 +118,30 @@ int32 pvmp3_get_main_data_size(mp3Header *info,
 {
 
 
-    int32 numBytes = fxp_mul32_Q28(mp3_bitrate[info->version_x][info->bitrate_index] << 20,
-                                   inv_sfreq[info->sampling_frequency]);
+    int32 numBytes;
 
+    /*
+     * microMP3 CHANGE: a free-format frame (bitrate index 0) has no bitrate
+     * table entry. Its length, padding included, came from the caller
+     * (info->free_frame_length); take the padding byte off here, as it is
+     * added back below.
+     */
+    if (IS_FREE_FORMAT(info))
+    {
+        numBytes = info->free_frame_length - (info->padding ? 1 : 0);
+    }
+    else
+    {
+        numBytes = fxp_mul32_Q28(mp3_bitrate[info->version_x][info->bitrate_index] << 20,
+                                 inv_sfreq[info->sampling_frequency]);
 
-    numBytes >>= (20 - info->version_x);
+        numBytes >>= (20 - info->version_x);
+
+        if (info->version_x != MPEG_1)
+        {
+            numBytes >>= 1;
+        }
+    }
 
     /*
      *  Remove the size of the side information from the main data total
@@ -141,7 +160,6 @@ int32 pvmp3_get_main_data_size(mp3Header *info,
     }
     else
     {
-        numBytes >>= 1;
         pVars->predicted_frame_size = numBytes;
 
         if (info->mode == MPG_MD_MONO)
