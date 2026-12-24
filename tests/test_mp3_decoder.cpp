@@ -1495,7 +1495,42 @@ static std::vector<size_t> frame_starts(const std::vector<uint8_t>& mp3) {
     return starts;
 }
 
+// Write a free-format header-like pattern (MPEG1 Layer III, 44.1 kHz)
+static void put_free_pattern(std::vector<uint8_t>& data, size_t pos, uint8_t mode = 0x44) {
+    data[pos] = 0xFF;
+    data[pos + 1] = 0xFB;
+    data[pos + 2] = 0x00;
+    data[pos + 3] = mode;
+}
+
 #ifdef MICRO_MP3_FREE_FORMAT
+// Decode `data`, a stereo stream, offered in pieces that end at the offsets in
+// `ends` and at its end, with no empty calls until then
+static std::vector<int16_t> feed_pieces(Mp3Decoder& dec, const std::vector<uint8_t>& data,
+                                        std::vector<size_t> ends) {
+    ends.push_back(data.size());
+    ends.push_back(data.size());  // Then drain
+    std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+    std::vector<int16_t> pcm;
+    size_t pos = 0;
+    for (size_t i = 0; i < ends.size(); i++) {
+        const bool drain = i + 1 == ends.size();
+        while (pos < ends[i] || drain) {
+            size_t consumed = 0;
+            size_t samples = 0;
+            const Mp3Result result = dec.decode(drain ? nullptr : data.data() + pos, ends[i] - pos,
+                                                reinterpret_cast<uint8_t*>(buf.data()),
+                                                buf.size() * sizeof(int16_t), consumed, samples);
+            pos += consumed;
+            pcm.insert(pcm.end(), buf.data(), buf.data() + samples * 2);
+            if (consumed == 0 && samples == 0 && result != micro_mp3::MP3_STREAM_INFO_READY) {
+                break;
+            }
+        }
+    }
+    return pcm;
+}
+
 // Free-format streams (bitrate index 0): each frame's length is measured from
 // the next header, once per stream, and the stream decodes like any other
 static bool test_free_format() {
@@ -1525,6 +1560,7 @@ static bool test_free_format() {
             }
             CHECK_EQ(out.bitrate, 128);
             CHECK_EQ(dec.get_bitrate(), 128);
+            CHECK_EQ(out.info_bytes_consumed, 0);
         }
         for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(97)}) {
             const DecodeOutput polled = decode_with_empty_polls(free_copy, chunk);
@@ -1599,6 +1635,132 @@ static bool test_free_format() {
                                 frame, cut ? 1 : 0, chunk, out.pcm.size(), want.pcm.size());
                     return false;
                 }
+            }
+        }
+    }
+
+    // The same for callers that poll between small pieces: junk before a frame
+    // costs nothing, whatever part of the next frame a poll finds
+    {
+        std::vector<uint8_t> standard = noxing;
+        std::vector<uint8_t> free = free_copy;
+        for (std::vector<uint8_t>* data : {&standard, &free}) {
+            data->insert(data->begin() + static_cast<std::ptrdiff_t>(starts[20]), 37, 0x5A);
+        }
+        for (size_t chunk = 1; chunk <= 16; chunk++) {
+            const DecodeOutput out = decode_with_empty_polls(free, chunk);
+            CHECK(!out.errored);
+            CHECK(out.pcm == decode_with_empty_polls(standard, chunk).pcm);
+        }
+    }
+
+    // Junk that looks like a standard frame of the stream's format is not
+    // taken for one unless the header after it confirms it: here it would
+    // swallow the real frame behind it
+    {
+        std::vector<uint8_t> data = free_copy;
+        std::vector<uint8_t> junk(24, 0x11);
+        std::copy_n(noxing.begin(), 4, junk.begin());
+        data.insert(data.begin() + static_cast<std::ptrdiff_t>(starts[20]), junk.begin(),
+                    junk.end());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            Mp3Decoder dec;
+            const DecodeOutput out = decode_stream(dec, data.data(), data.size(), chunk);
+            CHECK(!out.errored);
+            CHECK(outputs_equal(out, noxing_ref));
+        }
+    }
+
+    // Frames twice as long (padded with zeros), then the stream itself: two of
+    // its frames end where one of the longer ones would, on a header
+    {
+        std::vector<uint8_t> longer;
+        for (size_t i = 0; i + 1 < starts.size(); i++) {
+            longer.insert(longer.end(), free_copy.begin() + static_cast<std::ptrdiff_t>(starts[i]),
+                          free_copy.begin() + static_cast<std::ptrdiff_t>(starts[i + 1]));
+            longer.resize(longer.size() + 418, 0x00);
+        }
+        std::vector<uint8_t> both = longer;
+        both.insert(both.end(), free_copy.begin(), free_copy.end());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            const FormatEvents alone = decode_format_events(longer.data(), longer.size(), chunk);
+            const FormatEvents out = decode_format_events(both.data(), both.size(), chunk);
+            CHECK(alone.samples > 60 * 1152);
+            CHECK_EQ(out.samples, alone.samples + starts.size() * 1152);
+        }
+    }
+
+    // The length measured for one stream is not used for a later one of the
+    // same format when a stream of another format came between
+    {
+        const std::vector<uint8_t> mono = read_file("sine_mono_44100_crc.mp3");
+        const std::vector<uint8_t> second = read_file("sine_stereo_44100_free.mp3");  // 489/490
+        CHECK(!mono.empty() && !second.empty());
+        std::vector<uint8_t> data = free_copy;
+        data.insert(data.end(), mono.begin(), mono.end());
+        data.insert(data.end(), second.begin(), second.end());
+        const FormatEvents whole = decode_format_events(data.data(), data.size(), SIZE_MAX);
+        // A format change starts gapless trimming anew: the last stream's Info
+        // frame trims it to the 88200 samples of its source
+        CHECK_EQ(whole.samples,
+                 (starts.size() * 1152) + 88200 +
+                     decode_format_events(mono.data(), mono.size(), SIZE_MAX).samples);
+        for (size_t chunk : {static_cast<size_t>(97), static_cast<size_t>(500)}) {
+            const FormatEvents ev = decode_format_events(data.data(), data.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.changed_events, 2);
+            CHECK_EQ(ev.samples, whole.samples);
+        }
+    }
+
+    // CRC-protected free format: a valid CRC decodes as the standard stream, a
+    // wrong one (left over from the standard header) marks junk
+    {
+        const std::vector<uint8_t> file = read_file("sine_mono_44100_crc.mp3");
+        CHECK(!file.empty());
+        CHECK_EQ(file[1] & 0x01, 0);
+        const std::vector<uint8_t> stale = make_free_format_copy(file);
+        std::vector<uint8_t> valid = stale;
+        const std::vector<size_t> crc_starts = frame_starts(file);
+        CHECK(crc_starts.size() > 20);
+        for (size_t start : crc_starts) {
+            uint16_t crc = mpeg_crc16(valid, (start + 2) * 8, 16, 0xFFFF);
+            crc = mpeg_crc16(valid, (start + 6) * 8, 17 * 8, crc);  // Mono side information
+            valid[start + 4] = static_cast<uint8_t>(crc >> 8);
+            valid[start + 5] = static_cast<uint8_t>(crc);
+        }
+        const DecodeOutput ref = reference_decode("sine_mono_44100_crc.mp3");
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            Mp3Decoder dec;
+            const DecodeOutput out = decode_stream(dec, valid.data(), valid.size(), chunk);
+            CHECK(!out.errored);
+            CHECK(outputs_equal(out, ref));
+            CHECK_EQ(decode_format_events(stale.data(), stale.size(), chunk).ready_events, 0);
+        }
+    }
+
+    // Evenly spaced patterns are junk if their side information is not valid,
+    // and three with valid side information (silent frames) are if a header
+    // that nothing confirms follows
+    {
+        std::vector<uint8_t> invalid(6000, 0xEE);
+        for (size_t i = 0; i < 12; i++) {
+            put_free_pattern(invalid, i * 200);
+        }
+        std::vector<uint8_t> broken(6000, 0x00);
+        for (size_t i = 0; i < 3; i++) {
+            put_free_pattern(broken, i * 100);
+        }
+        broken[300] = 0xFF;  // MPEG2 Layer III, 22.05 kHz
+        broken[301] = 0xF3;
+        broken[302] = 0x80;
+        broken[303] = 0xC4;
+        for (const std::vector<uint8_t>& junk : {invalid, broken}) {
+            for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+                const FormatEvents ev = decode_format_events(junk.data(), junk.size(), chunk);
+                CHECK(!ev.errored);
+                CHECK_EQ(ev.ready_events, 0);
+                CHECK_EQ(ev.samples, 0);
             }
         }
     }
@@ -1699,11 +1861,34 @@ static bool test_free_format() {
             Mp3Decoder dec;
             return decode_stream(dec, both.data(), both.size());
         }();
-        // Polled between 97-byte pieces: the same output. (In 1-byte pieces a
-        // poll finds the first stream's length ending inside the second's
-        // first frame with nothing after it yet: frames that got longer cannot
-        // be told from the end of the input, and that frame is lost.)
+        // Polled between 97-byte pieces: the same output. In smaller pieces a
+        // poll can find the first stream's length ending inside the second's
+        // first frame with nothing after it yet. Frames that got longer cannot
+        // be told from the end of the input then, and that frame is decoded
+        // wrongly, but only once: the bytes after it show the length stale.
         CHECK(decode_with_empty_polls(both, 97).pcm == whole.pcm);
+        for (size_t chunk = 1; chunk <= 8; chunk++) {
+            const DecodeOutput polled = decode_with_empty_polls(both, chunk);
+            CHECK(!polled.errored);
+            const size_t tail = (audio_frames - 4) * 1152 * 2;
+            CHECK(polled.pcm.size() > tail);
+            CHECK(std::equal(polled.pcm.end() - static_cast<std::ptrdiff_t>(tail), polled.pcm.end(),
+                             whole.pcm.end() - static_cast<std::ptrdiff_t>(tail)));
+        }
+        // Without polls, the second stream's first frame arriving in a piece
+        // that ends exactly at the first stream's length: nothing is decoded
+        // until the bytes after it show that length stale
+        {
+            std::vector<uint8_t> joined = free_copy;
+            joined.insert(joined.end(), audio.begin(), audio.end());
+            Mp3Decoder whole_dec;
+            const DecodeOutput want = decode_stream(whole_dec, joined.data(), joined.size());
+            Mp3Decoder dec;
+            const size_t old_length = 417 + ((audio[2] >> 1) & 0x01);
+            const std::vector<int16_t> pcm =
+                feed_pieces(dec, joined, {free_copy.size(), free_copy.size() + old_length});
+            CHECK(pcm == want.pcm);
+        }
 
         // The other way round the frames get shorter: a call with no input
         // finds the next header inside the frame the old length spans, so even
@@ -1880,28 +2065,39 @@ static bool test_free_format_disabled() {
 }
 #endif
 
-// Samples decoded after each byte of input
-static std::vector<size_t> samples_by_byte(const std::vector<uint8_t>& data) {
-    Mp3Decoder dec;
+// Samples decoded after each `chunk` bytes of input, and after a final drain
+static std::vector<size_t> samples_by_chunk(Mp3Decoder& dec, const std::vector<uint8_t>& data,
+                                            size_t chunk) {
     std::vector<uint8_t> pcm(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES);
     std::vector<size_t> out;
     size_t total = 0;
     size_t pos = 0;
-    for (size_t available = 1; available <= data.size(); available++) {
-        while (pos < available) {
+    size_t available = 0;
+    size_t idle = 0;  // Empty calls that only changed what is buffered (a resync)
+    for (bool drained = false; !drained;) {
+        drained = available == data.size();
+        available = std::min(available + chunk, data.size());
+        while (pos < available || drained) {
             size_t consumed = 0;
             size_t samples = 0;
-            const Mp3Result result = dec.decode(data.data() + pos, available - pos, pcm.data(),
-                                                pcm.size(), consumed, samples);
+            const Mp3Result result =
+                dec.decode(pos < available ? data.data() + pos : nullptr, available - pos,
+                           pcm.data(), pcm.size(), consumed, samples);
             pos += consumed;
             total += samples;
-            if (consumed == 0 && samples == 0 && result != micro_mp3::MP3_STREAM_INFO_READY) {
+            if (consumed == 0 && samples == 0 && result != micro_mp3::MP3_STREAM_INFO_READY &&
+                (!drained || result == micro_mp3::MP3_OK || ++idle > 1)) {
                 break;
             }
         }
         out.push_back(total);
     }
     return out;
+}
+
+static std::vector<size_t> samples_by_chunk(const std::vector<uint8_t>& data, size_t chunk) {
+    Mp3Decoder dec;
+    return samples_by_chunk(dec, data, chunk);
 }
 
 // Header-like free-format patterns in the junk before a standard stream, or
@@ -1922,10 +2118,7 @@ static bool test_free_format_patterns() {
             std::vector<uint8_t> zeros(80, 0x00);
             std::vector<uint8_t> patterns = zeros;
             for (size_t pos : at) {
-                patterns[pos] = 0xFF;
-                patterns[pos + 1] = 0xFB;
-                patterns[pos + 2] = 0x00;
-                patterns[pos + 3] = 0x44;
+                put_free_pattern(patterns, pos);
             }
             const auto with = [&](const std::vector<uint8_t>& junk) {
                 // Mid-stream, the junk replaces the end of the frame before
@@ -1935,14 +2128,132 @@ static bool test_free_format_patterns() {
                 data.insert(data.erase(from, end), junk.begin(), junk.end());
                 return data;
             };
-            const std::vector<size_t> want = samples_by_byte(with(zeros));
-            CHECK(want.back() >= 14 * 1152);
-            if (samples_by_byte(with(patterns)) != want) {
-                std::printf("    pattern at %zu before frame %zu changes the output\n", at[0],
-                            frame);
-                return false;
+            for (size_t chunk :
+                 {static_cast<size_t>(1), static_cast<size_t>(700), static_cast<size_t>(1000)}) {
+                const std::vector<size_t> want = samples_by_chunk(with(zeros), chunk);
+                CHECK(want.back() >= 14 * 1152);
+                if (samples_by_chunk(with(patterns), chunk) != want) {
+                    std::printf(
+                        "    pattern at %zu before frame %zu changes the output, chunk=%zu\n",
+                        at[0], frame, chunk);
+                    return false;
+                }
             }
+#ifdef MICRO_MP3_FREE_FORMAT
+            // Nothing of a free-format stream decoded before a reset() remains
+            Mp3Decoder dec;
+            const std::vector<uint8_t> free_copy = make_free_format_copy(noxing);
+            CHECK(samples_by_chunk(dec, free_copy, 4096).back() > 0);
+            dec.reset();
+            CHECK(samples_by_chunk(dec, with(patterns), 1) == samples_by_chunk(with(zeros), 1));
+#endif
         }
+    }
+
+    // One at the end of a piece, which the next piece decides: every frame
+    // that piece completes comes out without waiting for a third
+    {
+        std::vector<uint8_t> zeros(1000, 0x00);
+        zeros.insert(zeros.end(), stream.begin(), stream.end());
+        std::vector<uint8_t> pattern = zeros;
+        put_free_pattern(pattern, 950);
+        CHECK(samples_by_chunk(pattern, 1000) == samples_by_chunk(zeros, 1000));
+    }
+
+    // One before the last frame: the end of the input decides
+    {
+        std::vector<uint8_t> zeros = stream;
+        zeros.insert(zeros.begin() + static_cast<std::ptrdiff_t>(starts[15]), 40, 0x00);
+        std::vector<uint8_t> pattern = zeros;
+        put_free_pattern(pattern, starts[15]);
+        for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(700)}) {
+            const std::vector<size_t> want = samples_by_chunk(zeros, chunk);
+            CHECK_EQ(want.back(), 16 * 1152);
+            CHECK_EQ(samples_by_chunk(pattern, chunk).back(), want.back());
+        }
+    }
+
+    // One before the only frame there is, as when joining a stream near its
+    // end: found once the input ends
+    {
+        std::vector<uint8_t> zeros(60, 0x00);
+        zeros.insert(zeros.end(), stream.begin(),
+                     stream.begin() + static_cast<std::ptrdiff_t>(starts[1]));
+        std::vector<uint8_t> pattern = zeros;
+        put_free_pattern(pattern, 10);
+        for (size_t chunk : {SIZE_MAX / 2, static_cast<size_t>(97)}) {
+            CHECK_EQ(samples_by_chunk(zeros, chunk).back(), 1152);
+            CHECK_EQ(samples_by_chunk(pattern, chunk).back(), 1152);
+        }
+    }
+
+    // One does not confirm a standard header in front of it: 104 bytes of junk
+    // that start like a mono frame of that length
+    {
+        std::vector<uint8_t> junk(104, 0x00);
+        junk[0] = 0xFF;
+        junk[1] = 0xFB;
+        junk[2] = 0x10;
+        junk[3] = 0xC4;
+        std::vector<uint8_t> data = junk;
+        data.resize(junk.size() + 40, 0x00);
+        put_free_pattern(data, junk.size(), 0xC4);
+        data.insert(data.end(), stream.begin(), stream.end());
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            const FormatEvents ev = decode_format_events(data.data(), data.size(), chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.ready_events, 1);
+            CHECK_EQ(ev.changed_events, 0);
+            CHECK_EQ(ev.channels, 2);
+            CHECK_EQ(ev.samples, 16 * 1152);
+        }
+    }
+
+    // One at the same offset in every frame, with valid side information and
+    // the frame's padding: spaced like the frames of a free-format stream.
+    // The standard stream is found when joining right at one.
+    {
+        std::vector<uint8_t> zeros = noxing;
+        for (size_t start : starts) {
+            std::fill_n(zeros.begin() + static_cast<std::ptrdiff_t>(start) + 100, 40,
+                        static_cast<uint8_t>(0x00));
+        }
+        std::vector<uint8_t> patterns = zeros;
+        for (size_t start : starts) {
+            put_free_pattern(patterns, start + 100, 0xC0);
+            patterns[start + 102] = noxing[start + 2] & 0x02;
+        }
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(97)}) {
+            const size_t join = starts[5] + 100;
+            const FormatEvents want =
+                decode_format_events(zeros.data() + join, zeros.size() - join, chunk);
+            const FormatEvents ev =
+                decode_format_events(patterns.data() + join, patterns.size() - join, chunk);
+            CHECK(!ev.errored);
+            CHECK_EQ(ev.ready_events, 1);
+            CHECK_EQ(ev.changed_events, 0);
+            CHECK_EQ(ev.channels, 2);
+            CHECK(want.samples > 0);
+            CHECK_EQ(ev.samples, want.samples);
+        }
+    }
+
+    // Many, irregularly spaced in zeros, before the stream
+    {
+        std::vector<uint8_t> data(20000, 0x00);
+        uint32_t rng = 7;
+        for (size_t pos = 0; pos + 40 < data.size();) {
+            put_free_pattern(data, pos, 0xC0);
+            rng = (rng * 1664525u) + 1013904223u;
+            pos += 21 + ((rng >> 8) % 48);
+        }
+        data.insert(data.end(), stream.begin(), stream.end());
+        const FormatEvents ev = decode_format_events(data.data(), data.size(), 1000);
+        CHECK(!ev.errored);
+        CHECK_EQ(ev.ready_events, 1);
+        CHECK_EQ(ev.changed_events, 0);
+        CHECK_EQ(ev.channels, 2);
+        CHECK_EQ(ev.samples, 16 * 1152);
     }
     return true;
 }
@@ -2569,6 +2880,29 @@ static bool test_layer12_free_format() {
                 return false;
             }
         }
+    }
+
+    // Noise dense with Layer II free-format header patterns, which have no side
+    // information to check, at random spacings: a few equal ones in a row line
+    // up by chance, which is not taken for a stream
+    for (uint32_t seed = 1; seed <= 12; seed++) {
+        std::vector<uint8_t> noise(256 * 1024);
+        uint32_t rng = seed;
+        for (uint8_t& b : noise) {
+            rng = (rng * 1664525u) + 1013904223u;
+            b = static_cast<uint8_t>(rng >> 24);
+        }
+        for (size_t pos = 16; pos + 4 <= noise.size();) {
+            noise[pos] = 0xFF;
+            noise[pos + 1] = 0xFD;
+            noise[pos + 2] = 0x00;
+            noise[pos + 3] = 0x44;
+            rng = (rng * 1664525u) + 1013904223u;
+            pos += 20 + ((rng >> 8) % 60);
+        }
+        const FormatEvents ev = decode_format_events(noise.data(), noise.size(), SIZE_MAX);
+        CHECK(!ev.errored);
+        CHECK_EQ(ev.ready_events, 0);
     }
     return true;
 }

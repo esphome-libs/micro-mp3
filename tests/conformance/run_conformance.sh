@@ -13,7 +13,7 @@
 # whole-frame decode byte for byte (see partial.cpp). MICRO_MP3_LAYER12=OFF
 # and MICRO_MP3_FREE_FORMAT=OFF in the environment build that check without
 # Layer I and II or free-format decoding (both off is the library's default
-# configuration), where every such vector must be rejected.
+# configuration), where such vectors may give no audio.
 set -euo pipefail
 
 MODE="gate"

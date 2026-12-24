@@ -114,7 +114,9 @@ this section's code folds away:
   header and CRC come off it for the main data.
 - `pvmp3_framedecoder()` skips a free-format frame's ancillary data too.
   Upstream skipped it only for other frames (`if (info->bitrate_index > 0)`,
-  "if not free-format"), as it had no frame length to skip to.
+  "if not free-format"), as it had no frame length to skip to. (For the
+  wrapper's callers this changes nothing: `fillMainDataBuf()` has already moved
+  to the end of the frame.)
 - The reported bitrate (`bitRate`) of a free-format frame comes from its
   length without the padding slot, rounded to the nearest kbps, by the new
   `pvmp3_free_format_bitrate()` in `pvmp3_decode_header.cpp`.
@@ -126,7 +128,7 @@ this section's code folds away:
   see `tests/conformance/`).
 
 `BUFSIZE` is 4096 in such a build (see `pvmp3_dec_defs.h` below): the wrapper
-measures Layer III frames of up to 2881 bytes, 640 kbps at 32 kHz. The bitrate
+measures Layer III frames of up to 2882 bytes, enough for 640 kbps at 32 kHz. The bitrate
 calculation's product still fits 32 bits at that length.
 
 ### `pvmp3_framedecoder.cpp`
@@ -211,7 +213,7 @@ the bound check in `fillMainDataBuf()` handles; `mp3_decoder.cpp` asserts
 is the floor. The smaller ring only makes `mainDataStream.offset` wrap more
 often, splitting `fillMainDataBuf()`'s single `pv_memcpy` into two at the wrap;
 decoded output is unchanged. With `MICRO_MP3_FREE_FORMAT` it is 4096: a
-free-format frame of 2881 bytes plus the 511 makes the window 3392 bytes, and
+free-format frame of 2882 bytes plus the 511 makes the window 3393 bytes, and
 `MP3_INPUT_BUFFER_SIZE` is 2920.
 
 ### `pvmp3_decode_header.cpp`

@@ -233,10 +233,8 @@ constexpr size_t FREE_SEARCH_BYTES = MP3_INPUT_BUFFER_SIZE;
 // lame writes. (Layers I and II end at their highest standard bitrate.)
 constexpr uint32_t FREE_BITRATE_MAX = 640;
 
-// Gaps (frame ends on a header) that measure_free_frame() asks for: after it
-// rejected a header-like pattern, which marks junk, and before
-constexpr size_t FREE_GAPS_MAX = 8;
-constexpr size_t FREE_GAPS_CLEAN = 4;
+// Gaps (frame ends on a header) that measure_free_frame() asks for
+constexpr size_t FREE_GAPS = 4;
 
 // Layer III side information bytes, by MPEG1 or not and mono or not
 // NOLINTBEGIN(readability-magic-numbers)
@@ -334,9 +332,11 @@ SideInfoSummary read_side_info(const uint8_t* frame, const Mp3FrameInfo& info) {
 // stream, for a frame too long for the search to hold a third header: the
 // header fields an encoder keeps (stereo mode, copyright, original, emphasis)
 // agree, the second frame's side information is valid too, and the first's
-// main data ends before the second's starts.
+// main data ends before the second's starts. Without `silence_counts`, two
+// frames with no main data (digital silence, or zeros after a header-like
+// pattern) prove nothing.
 bool same_free_stream(const uint8_t* frame, const uint8_t* next, size_t length,
-                      const Mp3FrameInfo& info) {
+                      const Mp3FrameInfo& info, bool silence_counts) {
     constexpr uint8_t KEPT_FIELDS = 0xCF;  // All of byte 3 but the mode extension
     if (((frame[3] ^ next[3]) & KEPT_FIELDS) != 0) {
         return false;
@@ -344,7 +344,7 @@ bool same_free_stream(const uint8_t* frame, const uint8_t* next, size_t length,
     const SideInfoSummary a = read_side_info(frame, info);
     const SideInfoSummary b = read_side_info(next, info);
     const size_t main_bytes = length - layer3_header_bytes(info, frame);
-    return a.valid && b.valid &&
+    return a.valid && b.valid && (silence_counts || a.main_bits + b.main_bits > 0) &&
            a.main_bits + (b.main_begin * 8) <= (a.main_begin + main_bytes) * 8;
 }
 
@@ -424,15 +424,17 @@ bool holds_several_frames(const uint8_t* frame, size_t length, size_t slot) {
 
 // Whether the free-format stream whose header is at `data` goes on further along
 // with frames of `base` bytes (without padding): two headers continuing it are
-// that far apart. Then a frame that ends on no header was only damaged.
-bool resumes_with_length(const uint8_t* data, size_t len, size_t base, size_t slot) {
-    for (size_t off = FRAME_CONFIRM_BYTES; off + base + FRAME_CONFIRM_BYTES <= len; off++) {
+// that far apart. Then a frame that ends on no header was only damaged. With
+// `at_end`, a frame that ends exactly with the bytes counts too.
+bool resumes_with_length(const uint8_t* data, size_t len, size_t base, size_t slot, bool at_end) {
+    for (size_t off = FRAME_CONFIRM_BYTES; off + base <= len; off++) {
         if (!continues_free_format(data, data + off)) {
             continue;
         }
         // NOLINTNEXTLINE(readability-magic-numbers)
         const size_t next = off + base + (((data[off + 2] & 0x02) != 0) ? slot : 0);
-        if (next + FRAME_CONFIRM_BYTES <= len && continues_free_format(data, data + next)) {
+        if ((at_end && next == len) ||
+            (next + FRAME_CONFIRM_BYTES <= len && continues_free_format(data, data + next))) {
             return true;
         }
     }
@@ -852,6 +854,7 @@ void Mp3Decoder::reset() {
     this->expected_frame_length_ = 0;
     this->expected_frame_info_ = Mp3FrameInfo{};
     this->free_format_ = Mp3FrameInfo{};
+    this->free_trust_ = FreeTrust::CONFIRMED;
     this->free_stream_ = false;
     this->pending_steps_ = 0;
     this->staged_begin_ = 0;
@@ -1274,7 +1277,7 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_free_frame(const uint8_t* data, size_
         }
 
         // Walk the frames after it at this length, as many as fit the search
-        // (up to FREE_GAPS_MAX): each must end on a header too. Junk repeats
+        // (up to FREE_GAPS): each must end on a header too. Junk repeats
         // a header-like pattern now and then, but seldom at equal spacings
         // several times in a row. A frame is as long as the first, give or
         // take its own padding slot.
@@ -1282,7 +1285,7 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_free_frame(const uint8_t* data, size_
         size_t end = length;  // End of the frames confirmed so far
         size_t gaps = 1;
         RunEnd run_end = RunEnd::FULL;
-        while (gaps < FREE_GAPS_MAX) {
+        while (gaps < FREE_GAPS) {
             // NOLINTNEXTLINE(readability-magic-numbers)
             const size_t frame_end = end + base + (((data[end + 2] & 0x02) != 0) ? slot : 0);
             if (frame_end + FRAME_CONFIRM_BYTES > FREE_SEARCH_BYTES) {
@@ -1300,12 +1303,9 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_free_frame(const uint8_t* data, size_
                 end = frame_end;
                 gaps++;
                 if (gaps == 2 && info.layer == 3 &&
-                    same_free_stream(data, data + length, length, info)) {
+                    same_free_stream(data, data + length, length, info, false)) {
                     run_end = RunEnd::PROVEN;
                     break;
-                }
-                if (gaps == FREE_GAPS_CLEAN && !passed_over) {
-                    break;  // However the run went on, it would stand
                 }
                 continue;
             }
@@ -1330,8 +1330,7 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_free_frame(const uint8_t* data, size_
         }
 
         // How the run ended decides how many gaps it needs:
-        // - FULL (FREE_GAPS_MAX gaps, or FREE_GAPS_CLEAN if no header-like
-        //   pattern was rejected before), or a tag after any gaps: it stands.
+        // - FULL (FREE_GAPS gaps), or a tag after any gaps: it stands.
         // - PROVEN (after two gaps, side information that fits together too:
         //   same_free_stream()): it stands, even among junk.
         // - INPUT (the input's end, after two gaps): it stands. After one it is
@@ -1352,7 +1351,7 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_free_frame(const uint8_t* data, size_
                 if (len < FREE_SEARCH_BYTES) {
                     return FreeLength::NEED_MORE;  // All there is to see of the second frame
                 }
-                passes = same_free_stream(data, data + length, length, info);
+                passes = same_free_stream(data, data + length, length, info, true);
             }
         }
         if (!passes) {
@@ -1366,7 +1365,7 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_free_frame(const uint8_t* data, size_
             passed_over = true;
             continue;
         }
-        if (passed_over && gaps < FREE_GAPS_MAX && run_end != RunEnd::PROVEN) {
+        if (passed_over && gaps < FREE_GAPS && run_end != RunEnd::PROVEN) {
             // A header-like pattern before this one was rejected: a frame's
             // body seldom holds one, so it marks junk, where a few equal
             // spacings in a row turn up by chance. Only a full run of gaps
@@ -1447,7 +1446,8 @@ Mp3Decoder::FreeLength Mp3Decoder::standard_frame_inside(const uint8_t* data, si
     return FreeLength::NONE;
 }
 
-size_t Mp3Decoder::find_standard_start(const uint8_t* data, size_t len, size_t& end) const {
+size_t Mp3Decoder::find_standard_start(const uint8_t* data, size_t len, bool input_ended,
+                                       size_t& end) const {
     for (size_t off = 1; off + FRAME_CONFIRM_BYTES <= len; off++) {
         const uint8_t* p = data + off;
         if (!this->probe_done_ && Mp3Decoder::parse_id3v2_tag_size(p, len - off) > 0) {
@@ -1470,7 +1470,18 @@ size_t Mp3Decoder::find_standard_start(const uint8_t* data, size_t len, size_t& 
             continue;  // Contradicted by the bytes after it
         }
         // The first header still open: without the free-format one before it,
-        // the decoder would now wait for this frame too
+        // the decoder would now wait for this frame too, or on a call with no
+        // input take it, whole, as the only one. The last frame of a stream
+        // joined near its end is found so. Free-format audio holds such
+        // headers by chance, and a caller polling between small pieces makes
+        // the input end anywhere, so the frame must end exactly there with
+        // valid side information, before the free-format header has a next one.
+        if (input_ended && !this->probe_done_ && end == len + FRAME_CONFIRM_BYTES && n.layer == 3 &&
+            length >= layer3_header_bytes(n, p) && read_side_info(p, n).valid &&
+            !holds_continuing_header(data, len)) {
+            end = len;
+            return off;
+        }
         return 0;
     }
     return 0;
@@ -1479,7 +1490,8 @@ size_t Mp3Decoder::find_standard_start(const uint8_t* data, size_t len, size_t& 
 void Mp3Decoder::hold_free_candidate(const uint8_t* input, size_t input_len,
                                      size_t& bytes_consumed) {
     size_t end = 0;
-    const size_t start = this->free_stream_ ? 0 : this->find_standard_start(input, input_len, end);
+    const size_t start =
+        this->free_stream_ ? 0 : this->find_standard_start(input, input_len, false, end);
     if (start > 0) {
         bytes_consumed = start;
         return;
@@ -1525,8 +1537,8 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_buffered_free_frame(const uint8_t* in
         give_back_from(fill_before);
     } else if (found == FreeLength::NEED_MORE && !this->free_stream_) {
         size_t end = 0;
-        const size_t start =
-            this->find_standard_start(this->input_buffer_, this->input_buffer_fill_, end);
+        const size_t start = this->find_standard_start(this->input_buffer_,
+                                                       this->input_buffer_fill_, input_ended, end);
         if (start > 0) {
             give_back_from(end);
             this->drop_buffered(start);
@@ -1535,15 +1547,24 @@ Mp3Decoder::FreeLength Mp3Decoder::measure_buffered_free_frame(const uint8_t* in
     return found;
 }
 
-bool Mp3Decoder::stream_resumes(const uint8_t* data, size_t len, const Mp3FrameInfo& info) const {
+bool Mp3Decoder::stream_resumes(const uint8_t* data, size_t len, bool input_ended,
+                                const Mp3FrameInfo& info) const {
     return resumes_with_length(data, std::min(len, FREE_SEARCH_BYTES),
                                static_cast<size_t>(this->free_format_.frame_length),
-                               (info.layer == 1) ? LAYER1_SLOT_BYTES : 1);
+                               (info.layer == 1) ? LAYER1_SLOT_BYTES : 1,
+                               input_ended && this->free_trust_ != FreeTrust::DOUBTED);
+}
+
+void Mp3Decoder::doubt_free_length() {
+    if (FREE_FORMAT_ENABLED && this->free_trust_ == FreeTrust::ASSUMED) {
+        this->free_trust_ = FreeTrust::DOUBTED;
+    }
 }
 
 void Mp3Decoder::accept_free_frame(const Mp3FrameInfo& info) {
     this->free_format_ = info;
     this->free_format_.frame_length = info.frame_length - info.padding;
+    this->free_trust_ = FreeTrust::CONFIRMED;
 }
 
 size_t Mp3Decoder::parse_id3v2_tag_size(const uint8_t* data, size_t len) {
@@ -1834,7 +1855,8 @@ bool Mp3Decoder::holds_current_stream_frame() const {
             continue;
         }
         const size_t end = off + static_cast<size_t>(info.frame_length);
-        if (end == this->input_buffer_fill_ ||
+        const bool doubted = info.free_format && this->free_trust_ == FreeTrust::DOUBTED;
+        if ((end == this->input_buffer_fill_ && !doubted) ||
             (end + FRAME_CONFIRM_BYTES <= this->input_buffer_fill_ &&
              Mp3Decoder::confirms_frame(this->input_buffer_ + end, info))) {
             return true;
@@ -1913,6 +1935,7 @@ void Mp3Decoder::resync_buffer() {
     // pair and pass over tags). Positions whose header is invalid are passed
     // over here too, since stopping at each would shift the buffer once per
     // byte of a run like FF FF FF.
+    this->doubt_free_length();
     const size_t fill = this->input_buffer_fill_;
     size_t shift = 1;
     for (; shift < fill; shift++) {
@@ -1996,13 +2019,16 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
     // bytes after the stream's last frame, say).
     int32_t stale_len = 0;
     if (FREE_FORMAT_ENABLED && info.free_format && mp3_len > 0 &&
-        input_len >= static_cast<size_t>(mp3_len) + FRAME_CONFIRM_BYTES &&
-        (!Mp3Decoder::starts_frame_or_tag(input + mp3_len) ||
-         holds_several_frames(input, static_cast<size_t>(mp3_len),
-                              (info.layer == 1) ? LAYER1_SLOT_BYTES : 1))) {
-        stale_len = mp3_len;
-        mp3_len = -1;
-        info.frame_length = -1;
+        input_len >= static_cast<size_t>(mp3_len) + FRAME_CONFIRM_BYTES) {
+        if (!Mp3Decoder::starts_frame_or_tag(input + mp3_len) ||
+            holds_several_frames(input, static_cast<size_t>(mp3_len),
+                                 (info.layer == 1) ? LAYER1_SLOT_BYTES : 1)) {
+            stale_len = mp3_len;
+            mp3_len = -1;
+            info.frame_length = -1;
+        } else {
+            this->free_trust_ = FreeTrust::CONFIRMED;
+        }
     }
 
     if (FREE_FORMAT_ENABLED && info.free_format && mp3_len < 0) {
@@ -2015,7 +2041,7 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
         const FreeLength found = Mp3Decoder::measure_free_frame(input, input_len, false, info);
         // Only damaged, if the stream goes on at the known length: no wait then
         const bool damaged = found != FreeLength::FOUND && stale_len > 0 &&
-                             this->stream_resumes(input, input_len, info);
+                             this->stream_resumes(input, input_len, false, info);
         if (found == FreeLength::NEED_MORE && !damaged) {
             this->hold_free_candidate(input, input_len, bytes_consumed);
             this->expected_frame_length_ = 0;
@@ -2149,6 +2175,7 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
     // reads past the end. Instead, do a lightweight
     // byte-level scan for a candidate sync pair and let the next decode()
     // call re-probe at that position through the validated happy path.
+    this->doubt_free_length();
     size_t skip = 1;  // offset 0 already failed; guarantee forward progress
     while (skip + 1 < input_len && !is_sync_pair(input[skip], input[skip + 1])) {
         skip++;
@@ -2203,8 +2230,11 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
                 bytes_consumed += to_copy;
             }
             if (this->input_buffer_fill_ < target &&
-                (input_len > 0 || this->input_buffer_fill_ < length)) {
-                // All of the input was taken: decide on a later call
+                (input_len > 0 || this->input_buffer_fill_ < length ||
+                 this->free_trust_ == FreeTrust::DOUBTED)) {
+                // All of the input was taken: decide on a later call. (Not on
+                // one with no input, either, when the last frame decoded that
+                // way turned out to end on no header.)
                 this->expected_frame_length_ = length;
                 this->expected_frame_info_ = info;
                 return MP3_NEED_MORE_DATA;
@@ -2213,6 +2243,9 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
                 stale_len = mp3_len;
                 mp3_len = -1;
                 info.frame_length = -1;
+            } else {
+                this->free_trust_ =
+                    (this->input_buffer_fill_ < target) ? FreeTrust::ASSUMED : FreeTrust::CONFIRMED;
             }
         }
 
@@ -2222,9 +2255,9 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
             // the search's end
             const FreeLength found =
                 this->measure_buffered_free_frame(input, input_len, bytes_consumed, info);
-            const bool damaged =
-                found != FreeLength::FOUND && stale_len > 0 &&
-                this->stream_resumes(this->input_buffer_, this->input_buffer_fill_, info);
+            const bool damaged = found != FreeLength::FOUND && stale_len > 0 &&
+                                 this->stream_resumes(this->input_buffer_, this->input_buffer_fill_,
+                                                      input_len == 0, info);
             if (found == FreeLength::NEED_MORE && !damaged) {
                 if (input_len > 0) {
                     return MP3_NEED_MORE_DATA;

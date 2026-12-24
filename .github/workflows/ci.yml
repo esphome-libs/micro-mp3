@@ -196,8 +196,7 @@ jobs:
       - name: Build and run partial-output check
         run: ./tests/conformance/run_conformance.sh --partial
 
-      # The same check without Layer I and II decoding: its smaller input buffer
-      # changes how free-format frames are measured
+      # The same check without Layer I and II decoding
       - name: Build and run partial-output check, Layer III only
         run: MICRO_MP3_LAYER12=OFF ./tests/conformance/run_conformance.sh --partial
 
