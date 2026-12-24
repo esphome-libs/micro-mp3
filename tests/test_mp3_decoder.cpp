@@ -2783,6 +2783,51 @@ static bool test_tag_lookalikes() {
         CHECK(!played.errored);
         CHECK(played.pcm == ref.pcm);
     }
+
+    // The start of any tag is taken even when the output buffer is too small
+    // for one sample, and nothing is lost once the rest of the tag follows
+    std::vector<uint8_t> id3v2 = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 20};
+    id3v2.resize(30, 0);
+    std::vector<uint8_t> id3v1 = {'T', 'A', 'G'};
+    id3v1.resize(128, 0);
+    std::vector<uint8_t> whole_ape = ape;
+    whole_ape.resize(32 + 1000, 0);
+    struct Start {
+        const std::vector<uint8_t>& tag;
+        size_t len;  // Bytes of it that come first
+    };
+    const Start tag_starts[] = {{id3v2, 1}, {id3v2, 2}, {id3v1, 1}, {id3v1, 2}, {whole_ape, 2}};
+    for (const Start& start : tag_starts) {
+        Mp3Decoder dec;
+        const DecodeOutput head = decode_stream(dec, file.data(), starts[5]);
+        CHECK(!head.errored);
+        CHECK_EQ(dec.get_pending_samples(), 0);
+
+        uint8_t small[3];  // One stereo sample takes 4 bytes
+        size_t consumed = 0;
+        size_t samples = 0;
+        CHECK_EQ(dec.decode(start.tag.data(), start.len, small, sizeof(small), consumed, samples),
+                 micro_mp3::MP3_NEED_MORE_DATA);
+        CHECK_EQ(consumed, start.len);
+        CHECK_EQ(samples, 0);
+
+        std::vector<uint8_t> rest(start.tag.begin() + static_cast<std::ptrdiff_t>(start.len),
+                                  start.tag.end());
+        rest.insert(rest.end(), file.begin() + static_cast<std::ptrdiff_t>(starts[5]), file.end());
+        size_t pos = 0;
+        std::vector<int16_t> pcm = head.pcm;
+        std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+        do {
+            const Mp3Result result = dec.decode(rest.data() + pos, rest.size() - pos,
+                                                reinterpret_cast<uint8_t*>(buf.data()),
+                                                buf.size() * sizeof(int16_t), consumed, samples);
+            CHECK(result >= 0);
+            pos += consumed;
+            pcm.insert(pcm.end(), buf.data(), buf.data() + samples * 2);
+        } while (consumed > 0 || samples > 0);
+        CHECK_EQ(pos, rest.size());
+        CHECK(pcm == ref.pcm);
+    }
     return true;
 }
 
