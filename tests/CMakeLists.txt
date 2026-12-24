@@ -85,6 +85,7 @@ add_test(NAME symbol_prefix
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_prefix.cmake)
 
 set(DECODER_TESTS
+    free_format_patterns
     stream_info_contract
     chunked_invariance
     decode_accuracy

@@ -125,8 +125,9 @@ this section's code folds away:
   the table so chosen (its CRCs are stale, so it is checked with the CRC off;
   see `tests/conformance/`).
 
-The wrapper measures frames up to the length of the layer's highest standard
-bitrate, well within those bounds.
+`BUFSIZE` is 4096 in such a build (see `pvmp3_dec_defs.h` below): the wrapper
+measures Layer III frames of up to 2881 bytes, 640 kbps at 32 kHz. The bitrate
+calculation's product still fits 32 bits at that length.
 
 ### `pvmp3_framedecoder.cpp`
 
@@ -153,12 +154,12 @@ recovery path, two fixes in `fillMainDataBuf()`, and a full state clear in
    `inputBufferCurrentLength - offset`. Upstream bounds-checks only against
    `BUFSIZE` (8192; 2048 in this fork, see below), which assumes the caller
    supplies a `BUFSIZE`-byte circular buffer. The wrapper instead passes a
-   caller-owned slice or the internal buffer (1792 bytes), so `BUFSIZE`
+   caller-owned slice or the internal buffer, so `BUFSIZE`
    overcommits and malformed side-info can drive `offset + temp` past the
    allocation. Out-of-range data now produces a downstream parse error,
    reported as `MP3_DECODE_ERROR`. With that clamp in place, and the wrapper
-   never setting `inputBufferCurrentLength` above 1792 (or a single <= 1441-byte
-   Layer III frame), `offset + temp < BUFSIZE` always holds, so upstream's
+   never setting `inputBufferCurrentLength` above `MP3_INPUT_BUFFER_SIZE` (or a
+   single Layer III frame), `offset + temp < BUFSIZE` always holds, so upstream's
    branch that treated the *input* buffer as circular (wrapping reads at
    `BUFSIZE`) was dead and wrong for a flat slice; it is removed, leaving the
    single linear read.
@@ -209,7 +210,9 @@ the bound check in `fillMainDataBuf()` handles; `mp3_decoder.cpp` asserts
 `MP3_INPUT_BUFFER_SIZE + 4 <= BUFSIZE`). 2048 satisfies both constraints and
 is the floor. The smaller ring only makes `mainDataStream.offset` wrap more
 often, splitting `fillMainDataBuf()`'s single `pv_memcpy` into two at the wrap;
-decoded output is unchanged.
+decoded output is unchanged. With `MICRO_MP3_FREE_FORMAT` it is 4096: a
+free-format frame of 2881 bytes plus the 511 makes the window 3392 bytes, and
+`MP3_INPUT_BUFFER_SIZE` is 2920.
 
 ### `pvmp3_decode_header.cpp`
 

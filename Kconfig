@@ -72,10 +72,8 @@ menu "microMP3 Decoder"
             lame --freeformat), whose headers give no bitrate or frame length.
             They are very rare.
 
-            Adds about 2.2 KB of flash (ESP32-S3). Some junk looks like a
-            free-format header, so joining a stream partway or recovering
-            from lost data can take up to 1.5 KB more input. Off, free-format
-            frames are not recognized: the decoder skips them as it skips any
-            other non-MP3 data.
+            Adds about 3.6 KB of flash (ESP32-S3) and 3.4 KB of RAM. Off,
+            free-format frames are not recognized: the decoder skips them as
+            it skips any other non-MP3 data.
 
 endmenu

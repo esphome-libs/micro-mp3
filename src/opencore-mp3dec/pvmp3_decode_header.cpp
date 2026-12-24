@@ -245,7 +245,7 @@ int32 pvmp3_free_format_bitrate(const mp3Header *info)
         bytes_per_kbps_khz = 72;
     }
 
-    /* pvmp3_framedecoder() bounds the length by BUFSIZE (2048) and the rate is
+    /* pvmp3_framedecoder() bounds the length by BUFSIZE (4096) and the rate is
      * at most 48000, so the product fits an int32 */
     int32 den = bytes_per_kbps_khz * 1000;
     return (bytes * mp3_s_freq[info->version_x][info->sampling_frequency] + (den >> 1)) / den;

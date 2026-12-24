@@ -95,7 +95,15 @@
 // bit reader's 3-byte prefetch, so the input-buffer mask remains a no-op
 // (mp3_decoder.cpp asserts MP3_INPUT_BUFFER_SIZE + 4 <= BUFSIZE). 2048 is the
 // smallest power of two satisfying both -- do not shrink it further.
+//
+// With MICRO_MP3_FREE_FORMAT a frame can be longer: up to 2881 bytes (lame's 640
+// kbps at 32 kHz), in an input buffer of 2920. The window is then at most 2881 +
+// 511 = 3392 bytes, so the next power of two covers both floors.
+#ifdef MICRO_MP3_FREE_FORMAT
+#define BUFSIZE   4096
+#else
 #define BUFSIZE   2048
+#endif
 
 #define CHAN           2
 #define GRAN           2

@@ -112,6 +112,14 @@ ffmpeg -hide_banner -loglevel error -y \
     -f lavfi -i "sine=frequency=600:sample_rate=44100:duration=1.5" \
     data/free_tmp.wav
 lame --quiet --freeformat -b 16 --resample 44.1 --noreplaygain data/free_tmp.wav data/sine_mono_44100_free16.mp3
+# Above the highest bitrate in the table (320), up to the highest lame writes:
+# 2880-byte frames at 640 kbps and 32 kHz, the longest the decoder takes
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=frequency=500:sample_rate=32000:duration=1" \
+    -f lavfi -i "sine=frequency=1700:sample_rate=32000:duration=1" \
+    -filter_complex "[0:a][1:a]join=inputs=2:channel_layout=stereo[a]" \
+    -map "[a]" data/free_tmp.wav
+lame --quiet --freeformat -b 640 --noreplaygain data/free_tmp.wav data/sine_stereo_32000_free640.mp3
 rm -f data/free_tmp.wav
 
 # Layer II (ffmpeg's native mp2 encoder; no Xing/Info frame, no gapless data).

@@ -840,7 +840,7 @@ void fillMainDataBuf(void  *pMem, int32 temp)
      * pvmp3 was written assuming pInputBuffer is a BUFSIZE-byte circular buffer,
      * so the original code only bounds-checks against BUFSIZE. The micro-mp3
      * wrapper hands pvmp3 either a caller-owned slice (zero-copy direct path)
-     * or the 1792-byte internal buffer; in both cases BUFSIZE is an overcommit
+     * or its internal buffer; in both cases BUFSIZE is an overcommit
      * and adversarial side-info can drive offset+temp past the real allocation.
      * Clamp temp so no read ever reaches past inputBufferCurrentLength. Downstream
      * Huffman/dequant parsing will then produce a garbage-data error we report
@@ -864,8 +864,7 @@ void fillMainDataBuf(void  *pMem, int32 temp)
      *  micro-mp3 wrapper instead hands pvmp3 a flat, non-circular slice: the
      *  clamp above bounds temp to inputBufferCurrentLength - offset, and the
      *  wrapper never sets inputBufferCurrentLength above MP3_INPUT_BUFFER_SIZE
-     *  (1792) or one frame (<= 1729, a Layer II frame; this path is Layer III
-     *  only, whose frames stay <= 1441), both below BUFSIZE (2048). So
+     *  or one frame, both below BUFSIZE (see pvmp3_dec_defs.h). So
      *  (offset + temp) < BUFSIZE always holds and the input read never wraps.
      *  The upstream input-wrapping branch was therefore dead -- and wrong for a
      *  flat buffer anyway -- so it is removed. The main-data ring still wraps,
@@ -894,7 +893,7 @@ uint8 * ptr = pVars->inputStream.pBuffer + offset;
          * ptr[0..temp-1] is contiguous and temp < BUFSIZE, the write spans
          * the ring at most once: copy the tail of the ring, then the part
          * that wraps to the front. Two bulk copies of exactly `temp` source
-         * bytes total. With BUFSIZE = 2048 this wrap is common, so keeping
+         * bytes total. With a BUFSIZE of 2048 this wrap is common, so keeping
          * it a memcpy (rather than a byte loop) matters.
          *
          * microMP3 FIX: upstream's unrolled two-at-a-time loop pre-read a

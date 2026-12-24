@@ -137,7 +137,7 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 | `MP3_MAX_SAMPLES_PER_FRAME` | 1152 | Max PCM samples per channel per frame (Layer II, MPEG1 Layer III) |
 | `MP3_MAX_OUTPUT_CHANNELS` | 2 | Max output channels |
 | `MP3_MIN_OUTPUT_BUFFER_BYTES` | 4608 | Recommended output buffer size (1152 x 2ch x 2 bytes): takes a whole MP3 frame of any stream per call. Despite the name, not the minimum, which is one frame |
-| `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size; holds the largest frame (1441 bytes). 1792 when built with Layer I and II, for MPEG1 Layer II's 1729-byte frames |
+| `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size; holds the largest frame (1441 bytes). 1792 when built with Layer I and II, for MPEG1 Layer II's 1729-byte frames; 2920 when built with free format, for frames of up to 2881 bytes |
 
 ### Joining a Stream Partway
 
@@ -147,17 +147,21 @@ Random bytes sometimes look like a frame header. So the stream's first header, a
 
 Free-format decoding is compiled out unless `CONFIG_MICRO_MP3_FREE_FORMAT` is set (see [Optional Formats](#optional-formats)). Off, free-format frames are skipped like any other non-MP3 data, and the rest of this section does not apply.
 
-A free-format header (bitrate index 0, as `lame --freeformat` writes) gives no frame length, so the decoder measures it. It looks for the next header with the same layer, MPEG version, protection bit, sample rate and channel count, also free format, at lengths from the shortest frame that holds its header and side information up to the frame length of the layer's highest standard bitrate.
+A free-format header (bitrate index 0, as `lame --freeformat` writes) gives no frame length, so the decoder measures it once per stream: the distance to the next header with the same layer, MPEG version, protection bit, sample rate and channel count, also free format. Later frames decode like any other, zero-copy included, and `get_bitrate()` returns the bitrate the length gives.
 
-Random bytes repeat a header-like pattern now and then, so the frames after a candidate must end on such headers too, as many as fit the input buffer (`MP3_INPUT_BUFFER_SIZE`), up to 8, and at least two. The run may end early at a tag, at a header of another format or bitrate that the header after its own frame bears out, or at the end of the input. It may also end at bytes that start no frame after four frames, as lost bytes do, but not once a header-like pattern has been rejected: that marks junk, and a candidate then needs all 8. A candidate whose first frame holds a standard header, confirmed by the header after its frame, is a pattern repeated in a standard stream's frames (some streams carry such patterns in ancillary data), and the standard stream is taken. Measuring also confirms the header, as for [Joining a Stream Partway](#joining-a-stream-partway). `MP3_STREAM_INFO_READY` for a free-format stream can therefore need up to `MP3_INPUT_BUFFER_SIZE` bytes of input.
+| Layer | Bitrates decoded |
+| ----- | ---------------- |
+| III | From 8 kbps up to 640, the highest lame writes, at sample rates from 16 kHz; up to 480 at 12 kHz, 441 at 11.025 kHz and 320 at 8 kHz (frames of up to 2881 bytes) |
+| I, II | Up to the layer's highest standard bitrate (MPEG 1: 448 kbps for Layer I, 384 for Layer II; MPEG 2: 256 and 160), except Layer II at 32 kHz, which ends at about 324 |
 
-Two frames must fit the input buffer, so a frame can be at most 766 bytes (894 with Layers I and II built in), and no longer than the layer's highest standard bitrate gives (MPEG 1: 320 kbps for Layer III, 384 for Layer II, 448 for Layer I; MPEG 2 and 2.5: 160 for Layers II and III, 256 for Layer I). For Layer III that is up to about 234 kbps at 44.1 kHz (273 with Layers I and II), 255 at 48 kHz (298) and 85 at 8 kHz (99). ISO 11172-3 does not require free format above the highest standard bitrate; lame writes it up to 640 kbps. Longer frames are not decoded: such a stream gives no audio and no error.
+Random bytes repeat a header-like pattern now and then, so one matching header is not enough. The decoder also checks the side information of Layer III frames (and its CRC, if there is one) and that several frames in a row have the same length. `MP3_STREAM_INFO_READY` for a free-format stream can therefore need up to `MP3_INPUT_BUFFER_SIZE` bytes of input, usually about three frames, and some very short inputs give no audio: a free-format input needs three frames, or two and a tag. Two are enough if they are longer than 1458 bytes (about 446 kbps at 44.1 kHz).
 
-Junk that looks like a free-format header has to be measured before it is rejected. So with free format built in, joining any stream partway, or recovering from lost data, now and then takes up to `MP3_INPUT_BUFFER_SIZE` more bytes of input before audio starts, joining within the last such stretch of a file can miss its last frame, and non-MP3 data takes more CPU time to skip. Streams decoded from their start are not affected.
+Ordinary streams decode the same with free format built in: while a header-like pattern is undecided, a standard frame that the header after it confirms wins (see [Joining a Stream Partway](#joining-a-stream-partway)). The costs are memory and flash (see [Optional Formats](#optional-formats)) and about 20% more CPU time to skip non-MP3 data.
 
-The length is measured once per stream, kept across resynchronizations, and later frames decode like any other, zero-copy included. When the 4 bytes after a frame start no frame or tag, the frame is measured again: bytes may have been lost, or a free-format stream of the same format but another bitrate may have begun. If no other length fits within the input buffer, the frame decodes with the stream's length. Measuring needs the frames after it, so a free-format input of one or two frames gives no audio, unless a tag follows the second; three frames or more decode.
+If bytes are lost or damaged in a free-format stream, it resumes with the length already measured. A free-format stream of the same format but another bitrate may also follow (joined files): when a frame ends on no header, and the stream does not go on at the known length either, the frame is measured again. Two things can cost the frame next to them:
 
-A call with no input decides as little as it can, since the caller may just have no new bytes yet. It accepts a run of at least three frames that ends exactly at the end of the buffered bytes. It decodes a frame held with the stream's length when the whole frame is buffered but not the 4 bytes after it (the stream's last frame), unless what is buffered already shows the length stale: bytes after it that start no frame or tag, or the stream's next header inside it. So trailing bytes after the last frame that are shorter than the input buffer lose that frame, and where a stream's frames get longer (two free-format files of the same format joined), a caller that polls between small pieces of input can lose a frame at the join.
+- Bytes after the last frame that start no frame or tag, fewer than `MP3_INPUT_BUFFER_SIZE`.
+- A join where the frames get longer, if the caller polls with empty calls between small pieces of input.
 
 ### Small Output Buffers
 
@@ -247,7 +251,7 @@ The default is `CONFIG_MICRO_MP3_PREFER_PSRAM` when `SPIRAM` is enabled and `CON
 | `CONFIG_MICRO_MP3_LAYER12` | Also decode MPEG 1 and MPEG 2 Layer I and Layer II (off by default) |
 | `CONFIG_MICRO_MP3_FREE_FORMAT` | Also decode free-format streams (off by default) |
 
-Free-format streams are very rare, so their decoding is compiled out unless `CONFIG_MICRO_MP3_FREE_FORMAT` is set; host builds use the CMake option `-DMICRO_MP3_FREE_FORMAT=ON`. It adds about 2.2 KB of flash on the ESP32-S3 and applies to every layer that is built in. See [Free Format](#free-format) for what it decodes and what it costs other streams.
+Free-format streams are very rare, so their decoding is compiled out unless `CONFIG_MICRO_MP3_FREE_FORMAT` is set; host builds use the CMake option `-DMICRO_MP3_FREE_FORMAT=ON`. It adds about 3.6 KB of flash on the ESP32-S3 and 3.4 KB of RAM (a 4096-byte bit reservoir in place of 2048, and `MP3_INPUT_BUFFER_SIZE` grows to 2920 bytes), and applies to every layer that is built in. See [Free Format](#free-format).
 
 #### Layer I and II
 
@@ -292,8 +296,8 @@ Each stream decodes on a single thread. Running a second stream on the other cor
 
 | Allocation | Size | Notes |
 | ---------- | ---- | ----- |
-| Decoder state | ~20.9KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default |
-| Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II) |
+| Decoder state | ~20.9KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default. ~22.9KB with free format |
+| Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II, 2920 with free format) |
 | PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) recommended, down to 4 bytes for stereo (see [Small Output Buffers](#small-output-buffers)) |
 
 Total internal allocation: ~22.4KB (decoder state + input buffer), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
