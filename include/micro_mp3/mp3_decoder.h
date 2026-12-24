@@ -496,12 +496,34 @@ public:
     void reset();
 
 private:
-    /// How far the stream's measured free-format length (free_format_) is borne out
+    /// How far the stream's measured free-format length is borne out
     enum class FreeTrust : uint8_t {
         CONFIRMED,  ///< The last frame of that length ended on a header or tag
         ASSUMED,    ///< The last one was decoded on a call with no input, before
                     ///< the bytes after it came (free_length_stale())
         DOUBTED,    ///< Those bytes started no frame: wait for them from now on
+    };
+
+    /// What earlier frames showed about a free-format stream (MICRO_MP3_FREE_FORMAT)
+    struct FreeFormatState {
+        /// @brief Record a measured frame's length for the frames after it
+        /// @param info The frame's header, with its measured frame_length
+        void accept(const Mp3FrameInfo& info);
+
+        /// @brief Note that bytes after a frame started no frame
+        ///
+        /// Called where junk is skipped. If the last frame was decoded before the
+        /// bytes after it came, its length may be stale: a caller polling with
+        /// empty calls could otherwise decode every frame of a new free-format
+        /// stream with the old stream's length.
+        void doubt();
+
+        // Format of the last measured frame, with its length without padding in
+        // frame_length (0 = none measured). Applies to the free-format headers of
+        // the current stream when it has this format (parse_header()).
+        Mp3FrameInfo frame{};
+        FreeTrust trust{FreeTrust::CONFIRMED};
+        bool active{false};  // The current stream is free format
     };
 
     // ========================================
@@ -630,18 +652,6 @@ private:
     /// @return true if the stream goes on at that length
     bool stream_resumes(const uint8_t* data, size_t len, bool input_ended,
                         const Mp3FrameInfo& info) const;
-
-    /// @brief Note that bytes after a frame started no frame (free_trust_)
-    ///
-    /// Called where junk is skipped. If the last frame was decoded before the
-    /// bytes after it came, its length may be stale: a caller polling with
-    /// empty calls could otherwise decode every frame of a new free-format
-    /// stream with the old stream's length.
-    void doubt_free_length();
-
-    /// @brief Record a measured free-format frame's length for the frames after it
-    /// @param info The frame's header, with its measured frame_length
-    void accept_free_frame(const Mp3FrameInfo& info);
 
     /// @brief Skip a metadata tag at the current input position
     ///
@@ -894,10 +904,7 @@ private:
 
     // Struct fields
     Mp3FrameInfo expected_frame_info_{};  // Parsed header backing expected_frame_length_
-    // Format of the last measured free-format frame, with its length without
-    // padding in frame_length (0 = none measured). Applies to the free-format
-    // headers of the current stream when it has this format (parse_header()).
-    Mp3FrameInfo free_format_{};
+    FreeFormatState free_format_{};       // Measured length and state of a free-format stream
 
     // Pointer fields
     void* decoder_memory_{nullptr};   // Decoder state memory (opaque to OpenCore)
@@ -915,10 +922,8 @@ private:
     uint32_t sample_rate_{0};  // Stream sample rate (set after first successful decode)
 
     // 8-bit fields
-    FreeTrust free_trust_{FreeTrust::CONFIRMED};
     bool end_trim_active_{false};          // True when the Xing frame count armed end trimming
     Mp3Equalizer equalizer_{MP3_EQ_FLAT};  // Equalizer preset (applied per-frame during decode)
-    bool free_stream_{false};              // The current stream is free format
     bool initialized_{false};              // True after decoder memory is allocated and set up
     uint8_t output_channels_{0};      // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
     uint8_t pending_steps_{0};        // 32-frame synthesis time steps not yet output
