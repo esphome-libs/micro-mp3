@@ -37,7 +37,7 @@ endfunction()
 # there and causes spills, so these files are built without it; the pass after
 # allocation still schedules them. pvmp3_mdct_18.cpp is left out on purpose: it
 # spills less without that pass, but runs slower. The MPEG-2 stereo code is large
-# and seldom hot, and the wrapper (mp3_decoder.cpp) is control code that runs a
+# and seldom hot, and the wrapper (MP3_WRAPPER_SOURCES) is control code that runs a
 # few times per frame, so both are built for size.
 #
 # set_source_files_properties needs TARGET_DIRECTORY so the property lands in the
@@ -80,9 +80,8 @@ function(mp3_set_per_file_optimization TARGET OPENCORE_DIR)
             PROPERTIES COMPILE_OPTIONS "-Os"
         )
     endforeach()
-    get_filename_component(_mp3_src_dir "${OPENCORE_DIR}" DIRECTORY)
     set_source_files_properties(
-        "${_mp3_src_dir}/mp3_decoder.cpp"
+        ${MP3_WRAPPER_SOURCES}
         TARGET_DIRECTORY ${TARGET}
         PROPERTIES COMPILE_OPTIONS "-Os"
     )

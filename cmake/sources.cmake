@@ -67,5 +67,9 @@ endfunction()
 
 # MP3 decoder C++ wrapper
 set(MP3_WRAPPER_SOURCES
+    ${CMAKE_CURRENT_LIST_DIR}/../src/frame_header.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../src/free_format.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../src/metadata_tags.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../src/mp3_decoder.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../src/vbr_header.cpp
 )

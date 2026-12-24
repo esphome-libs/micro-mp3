@@ -167,7 +167,7 @@ matches the host CTest suite in `tests/CMakeLists.txt`.
 ## Corpus coverage
 
 To see which functions the saved corpus exercises across both the wrapper
-(`src/mp3_decoder.cpp`) and the OpenCore decoder fork (`src/opencore-mp3dec/`):
+(`src/*.cpp`) and the OpenCore decoder fork (`src/opencore-mp3dec/`):
 
 ```sh
 ./coverage.sh           # per-function report on stdout

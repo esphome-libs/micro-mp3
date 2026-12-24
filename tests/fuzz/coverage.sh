@@ -97,7 +97,7 @@ LLVM_PROFILE_FILE="cov.profraw" "./$binary" -runs=0 "$corpus" >/dev/null 2>&1
 
 "$profdata" merge -sparse cov.profraw -o cov.profdata
 
-# Report on both the wrapper (src/mp3_decoder.cpp) and the OpenCore decoder fork
+# Report on both the wrapper (src/*.cpp) and the OpenCore decoder fork
 # (src/opencore-mp3dec/): the decoder is the real memory-safety target the fuzzer
 # is hardening, and its fix history lives in src/opencore-mp3dec/CHANGES.md, so it
 # stays in the report. Only the harness itself is excluded. Override with
