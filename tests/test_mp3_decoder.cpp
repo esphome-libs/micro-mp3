@@ -1429,6 +1429,33 @@ static bool test_format_confirmation() {
         CHECK(outputs_equal(out, whole));
     }
 
+    // The same frame with only 2 of the 4 bytes after it: the decoder waits for
+    // the others, and reads nothing past the input
+    {
+        const auto mono_at = [&](size_t pos) {
+            return mono.begin() + static_cast<std::ptrdiff_t>(pos);
+        };
+        const size_t piece_len = audio_len + 2;
+        const std::vector<uint8_t> piece(mono_at(info_len), mono_at(info_len + piece_len));
+        const std::vector<uint8_t> rest(mono_at(info_len + piece_len), mono.end());
+        std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+        Mp3Decoder dec;
+        CHECK(!decode_stream(dec, file.data(), file.size()).errored);
+        size_t consumed = 0;
+        size_t samples = 0;
+        const auto decode = [&](const std::vector<uint8_t>& in, size_t pos) {
+            return dec.decode(in.data() + pos, in.size() - pos,
+                              reinterpret_cast<uint8_t*>(buf.data()), buf.size() * sizeof(int16_t),
+                              consumed, samples);
+        };
+        CHECK_EQ(decode(piece, 0), micro_mp3::MP3_NEED_MORE_DATA);
+        CHECK_EQ(consumed, piece.size());
+        CHECK_EQ(decode(rest, 0), micro_mp3::MP3_STREAM_INFO_CHANGED);
+        CHECK_EQ(consumed, 2);
+        CHECK_EQ(decode(rest, 2), micro_mp3::MP3_OK);
+        CHECK(samples > 0);
+    }
+
     // The fake header, then an ID3v2 tag holding two stereo frames, then a mono
     // stream. With small chunks the fake frame is buffered with the tag's start;
     // once the fake header is rejected the tag must still be skipped, not
@@ -1531,6 +1558,27 @@ static std::vector<int16_t> feed_pieces(Mp3Decoder& dec, const std::vector<uint8
         }
     }
     return pcm;
+}
+
+// Samples per channel that come out for one more piece of input, as far as the
+// decoder gets without an empty call
+static size_t samples_for_piece(Mp3Decoder& dec, const std::vector<uint8_t>& piece) {
+    std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+    size_t total = 0;
+    size_t pos = 0;
+    while (pos < piece.size()) {
+        size_t consumed = 0;
+        size_t samples = 0;
+        const Mp3Result result = dec.decode(piece.data() + pos, piece.size() - pos,
+                                            reinterpret_cast<uint8_t*>(buf.data()),
+                                            buf.size() * sizeof(int16_t), consumed, samples);
+        pos += consumed;
+        total += samples;
+        if (consumed == 0 && samples == 0 && result != micro_mp3::MP3_STREAM_INFO_READY) {
+            break;
+        }
+    }
+    return total;
 }
 
 // Free-format streams (bitrate index 0): each frame's length is measured from
@@ -1639,6 +1687,31 @@ static bool test_free_format() {
                 }
             }
         }
+    }
+
+    // Audio is not held back longer than the input makes necessary. A frame
+    // with bytes missing decodes at once if the two frames after it show that
+    // the stream goes on at its length.
+    {
+        std::vector<uint8_t> data(free_copy.begin(),
+                                  free_copy.begin() + static_cast<std::ptrdiff_t>(starts[13] + 4));
+        const auto at = data.begin() + static_cast<std::ptrdiff_t>(starts[10]);
+        data.erase(at + 100, at + 137);
+        Mp3Decoder dec;
+        CHECK(samples_for_piece(dec, data) >= 12 * 1152);
+    }
+    // And the first frames of a stream with longer ones decode in the call whose
+    // input is enough to measure them
+    {
+        const std::vector<uint8_t> second = read_file("sine_stereo_44100_free.mp3");  // 489/490
+        CHECK(second.size() > 4000);
+        std::vector<uint8_t> data(free_copy.begin(),
+                                  free_copy.begin() + static_cast<std::ptrdiff_t>(starts[10]));
+        data.insert(data.end(), second.begin(), second.begin() + 100);
+        const std::vector<uint8_t> rest(second.begin() + 100, second.begin() + 2700);
+        Mp3Decoder dec;
+        CHECK(samples_for_piece(dec, data) >= 9 * 1152);
+        CHECK(samples_for_piece(dec, rest) > 0);
     }
 
     // The same for callers that poll between small pieces: junk before a frame

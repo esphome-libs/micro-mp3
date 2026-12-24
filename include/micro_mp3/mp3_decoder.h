@@ -653,22 +653,34 @@ private:
     ///
     /// @param input     The call's input
     /// @param input_len Bytes at input
-    /// @param[out] bytes_consumed Bytes of the tag taken, if this returns true
+    /// @param[out] bytes_consumed Bytes taken, if this returns true
     /// @return true if the call ends here, as MP3_NEED_MORE_DATA; false if the
     ///         input (or buffer) does not start with a tag
     bool skip_tag(const uint8_t* input, size_t input_len, size_t& bytes_consumed);
 
-    /// @brief Buffer input too short to tell what it is
+    /// @brief Copy all of the input into the empty internal buffer
+    /// @param input     The input, no longer than the buffer
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Set to input_len
+    void hold_input(const uint8_t* input, size_t input_len, size_t& bytes_consumed);
+
+    /// @brief Fill the internal buffer up to a level, as far as the input goes
+    /// @param input     The call's input
+    /// @param input_len Bytes at input
+    /// @param[in,out] bytes_consumed Bytes of input taken so far
+    /// @param target    Buffered bytes wanted
+    void take_input(const uint8_t* input, size_t input_len, size_t& bytes_consumed, size_t target);
+
+    /// @brief Buffer input that starts with a frame but does not hold all it needs
     ///
-    /// Records in pending_tag_ whether it could be the start of a tag, so that
-    /// skip_tag() never has to infer that from buffer content alone: a
-    /// mid-stream frame fragment whose bytes happen to spell a tag magic must
-    /// not be treated as a tag. A real frame fragment always starts with 0xFF.
+    /// find_buffered_frame() then takes the rest.
     ///
     /// @param input     The input, all of which is buffered (the buffer is empty)
     /// @param input_len Bytes at input
     /// @param[out] bytes_consumed Set to input_len
-    void hold_fragment(const uint8_t* input, size_t input_len, size_t& bytes_consumed);
+    /// @param info      The frame's header, with its length
+    void hold_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
+                    const Mp3FrameInfo& info);
 
     /// @brief Classify a complete frame and, if it is a Xing/Info header frame,
     ///        arm the gapless start and end trim state
@@ -757,6 +769,72 @@ private:
     /// @param info Parsed header of the frame about to be decoded
     /// @return true if the format changed (stored values were updated)
     bool detect_format_change(const Mp3FrameInfo& info);
+
+    /// @brief Find a whole frame at the start of the input
+    ///
+    /// Settles the frame's length and confirms its header if it needs to be
+    /// (needs_confirmation()). If the input does not hold all that takes, it is
+    /// buffered. Junk is skipped up to the next possible header.
+    ///
+    /// @param input     The call's input (the internal buffer is empty)
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Bytes buffered or skipped, if this returns false
+    /// @param[out] info The frame's header, with its length, if this returns true
+    /// @return true if the frame can be decoded from the input; false if the
+    ///         call ends here, as MP3_NEED_MORE_DATA
+    bool find_direct_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
+                           Mp3FrameInfo& info);
+
+    /// @brief Settle the length of a free-format frame at the start of the input
+    ///
+    /// Uses the stream's measured length if the bytes after the frame bear it
+    /// out, or measures the frame (measure_free_frame()).
+    ///
+    /// @param input     The call's input (the internal buffer is empty)
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Bytes buffered or skipped, if this returns false
+    /// @param[in,out] info The header from parse_header(); its frame_length is
+    ///                settled if this returns true (-1 for junk)
+    /// @return false if more input is needed, and the call ends here
+    bool settle_direct_free_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
+                                  Mp3FrameInfo& info);
+
+    /// @brief Find a whole frame at the start of the internal buffer
+    ///
+    /// As find_direct_frame(), taking from the input what the frame still
+    /// lacks. A frame found is described by expected_frame_length_ and
+    /// expected_frame_info_.
+    ///
+    /// @param input     The call's input
+    /// @param input_len Bytes at input (0: a call with no input)
+    /// @param[in,out] bytes_consumed Bytes of input taken so far
+    /// @param[out] found The frame can be decoded from the buffer
+    /// @return The result of the call if no frame was found
+    Mp3Result find_buffered_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
+                                  bool& found);
+
+    /// @brief Settle the length of a free-format frame at the internal buffer's start
+    ///
+    /// As settle_direct_free_frame(), for find_buffered_frame().
+    ///
+    /// @param input     The call's input
+    /// @param input_len Bytes at input (0: a call with no input)
+    /// @param[in,out] bytes_consumed Bytes of input taken so far
+    /// @param[in,out] info The header from parse_header(); its frame_length is
+    ///                settled if `settled` is set (-1 for junk)
+    /// @param[out] settled The length is settled
+    /// @return The result of the call if it is not
+    Mp3Result settle_buffered_free_frame(const uint8_t* input, size_t input_len,
+                                         size_t& bytes_consumed, Mp3FrameInfo& info, bool& settled);
+
+    /// @brief End a call with no input that leaves the buffered header undecided
+    ///
+    /// Such a call may be the end of the input, or come from a caller with no
+    /// new bytes yet. So nothing is discarded, unless the header hides a whole
+    /// frame of the current stream (holds_current_stream_frame()).
+    ///
+    /// @return The result of the call
+    Mp3Result leave_undecided();
 
     /// @brief Set up the OpenCore ext struct with common fields for decoding
     ///
