@@ -103,6 +103,8 @@ set(DECODER_TESTS
     trailing_tags
     tag_lookalikes
     gapless_trim
+    joined_tracks
+    wrong_frame_count
     crc_validation
     equalizer_presets
     partial_output

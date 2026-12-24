@@ -13,7 +13,7 @@ Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from Open
 - **Small output buffers**: Any output buffer of at least one frame (4 bytes for 16-bit stereo) works, and every call that outputs pending samples fills it. A larger MP3 frame is output across several calls, resuming the synthesis filterbank where it stopped, so nothing is decoded twice.
 - **MP3 frame synchronization**: Built-in frame header parsing handles sync-word detection and frame-boundary alignment. No external demuxer needed.
 - **Metadata tag skipping**: Automatically detects and skips ID3v2 tags (leading or between chained tracks) and trailing ID3v1/APE tags, even when they span chunk boundaries.
-- **Gapless trimming**: Automatically removes encoder delay and end padding from Layer III files with a Xing/Info/LAME header, so output length matches the source audio.
+- **Gapless trimming**: Automatically removes encoder delay and end padding from Layer III files with a Xing/Info/LAME header, so output length matches the source audio. Files joined end to end are each trimmed by their own header.
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback.
 - **MPEG version support**: MPEG 1 (44.1/48/32kHz), MPEG 2 (22.05/24/16kHz), and MPEG 2.5 (11.025/12/8kHz) Layer III
 - **Optional Layer I and II**: MPEG 1 and MPEG 2 Layer I (`.mp1`) and Layer II (`.mp2`, as in DAB and DVB broadcast audio), off by default (see [Layer I and II](#layer-i-and-ii))
@@ -304,7 +304,7 @@ Total internal allocation: ~22.4KB (decoder state + input buffer; ~25.8KB with f
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, joined tracks of one format and wrong Xing frame counts, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests
