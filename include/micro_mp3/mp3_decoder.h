@@ -692,6 +692,21 @@ private:
     void hold_frame(const uint8_t* input, size_t input_len, size_t& bytes_consumed,
                     const Mp3FrameInfo& info);
 
+    /// @brief Assign the next frame to its track, starting a new one if need be
+    ///
+    /// Called once for every whole frame of the current format, before it is
+    /// decoded. A Xing/Info header frame, a frame after a tag, and a frame past
+    /// the current track's frame count start a new track: the old track's end
+    /// trim no longer applies.
+    ///
+    /// @param frame     Pointer to a complete frame (header + body)
+    /// @param frame_len Length of the frame in bytes
+    /// @return true if the frame is a Xing/Info header frame (skip it)
+    bool begin_frame(const uint8_t* frame, size_t frame_len);
+
+    /// @brief Note a metadata tag: the next frame starts a new track
+    void end_track_at_tag();
+
     /// @brief Classify a complete frame and, if it is a Xing/Info header frame,
     ///        arm the gapless start and end trim state
     ///
@@ -771,10 +786,9 @@ private:
     /// Compares a parsed frame header against the established stream format. On a
     /// change, updates the stored sample rate / channel count / version / layer (so the
     /// accessors report the new values), discards the prior stream's gapless trim
-    /// state, re-arms Xing/Info detection for the new stream, and returns true,
-    /// letting decode() surface MP3_STREAM_INFO_CHANGED before the frame is
-    /// decoded. Bitrate is excluded because it varies per frame on VBR. A header
-    /// with frame_length <= 0 is ignored (returns false).
+    /// state, and returns true, letting decode() surface MP3_STREAM_INFO_CHANGED
+    /// before the frame is decoded. Bitrate is excluded because it varies per
+    /// frame on VBR. A header with frame_length <= 0 is ignored (returns false).
     ///
     /// @param info Parsed header of the frame about to be decoded
     /// @return true if the format changed (stored values were updated)
@@ -920,18 +934,19 @@ private:
     // 32-bit fields
     uint32_t bitrate_{0};      // Stream bitrate (set after first successful decode)
     uint32_t sample_rate_{0};  // Stream sample rate (set after first successful decode)
+    // Frames left by the current track's Xing count (0 = track over, or no count)
+    uint32_t track_frames_remaining_{0};
 
     // 8-bit fields
     bool end_trim_active_{false};          // True when the Xing frame count armed end trimming
     Mp3Equalizer equalizer_{MP3_EQ_FLAT};  // Equalizer preset (applied per-frame during decode)
     bool initialized_{false};              // True after decoder memory is allocated and set up
-    uint8_t output_channels_{0};      // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
-    uint8_t pending_steps_{0};        // 32-frame synthesis time steps not yet output
-    uint8_t staged_begin_{0};         // Next frame of a split step in the step buffer
-    uint8_t staged_end_{0};           // End of the kept frames in the step buffer
-    TagType pending_tag_{};           // Tag the buffered fragment may start (0 = NONE)
-    bool probe_done_{false};          // True after first frame header parsed (probe complete)
-    bool vbr_header_checked_{false};  // Set once the first frame was checked for a Xing/Info header
+    uint8_t output_channels_{0};  // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
+    uint8_t pending_steps_{0};    // 32-frame synthesis time steps not yet output
+    uint8_t staged_begin_{0};     // Next frame of a split step in the step buffer
+    uint8_t staged_end_{0};       // End of the kept frames in the step buffer
+    TagType pending_tag_{};       // Tag the buffered fragment may start (0 = NONE)
+    bool probe_done_{false};      // True after first frame header parsed (probe complete)
     Mp3Version version_{MP3_MPEG1};
     uint8_t layer_{0};
 };

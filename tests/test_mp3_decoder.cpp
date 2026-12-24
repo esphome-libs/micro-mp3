@@ -45,6 +45,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -1703,8 +1704,9 @@ static bool test_free_format() {
     // And the first frames of a stream with longer ones decode in the call whose
     // input is enough to measure them
     {
-        const std::vector<uint8_t> second = read_file("sine_stereo_44100_free.mp3");  // 489/490
+        std::vector<uint8_t> second = read_file("sine_stereo_44100_free.mp3");  // 489/490
         CHECK(second.size() > 4000);
+        second.erase(second.begin(), second.begin() + 489);  // Its Info frame gives no audio
         std::vector<uint8_t> data(free_copy.begin(),
                                   free_copy.begin() + static_cast<std::ptrdiff_t>(starts[10]));
         data.insert(data.end(), second.begin(), second.begin() + 100);
@@ -1974,23 +1976,21 @@ static bool test_free_format() {
     // Two free-format streams of the same format but different frame lengths:
     // no format change. The second stream's first header gets the first's
     // length, which does not end on a frame, so it is measured again: every
-    // frame of both streams decodes (the second's Info frame as a silent
-    // frame, with no trimming), and the second's audio comes out as when it
-    // is decoded alone
+    // frame of both streams decodes, and the second's audio comes out as when
+    // it is decoded alone, trimmed by its Info frame
     {
         const std::vector<uint8_t> second = read_file("sine_stereo_44100_free.mp3");  // 489/490
         CHECK(!second.empty());
         std::vector<uint8_t> both = free_copy;
         both.insert(both.end(), second.begin(), second.end());
-        // The second stream without its Info frame, alone: untrimmed audio
+        const DecodeOutput second_ref = reference_decode("sine_stereo_44100_free.mp3");
+        CHECK(!second_ref.errored);
+        // The second stream without its Info frame
         const size_t info_len = 489 + ((second[2] >> 1) & 0x01);
         CHECK(second[info_len] == 0xFF);
         const std::vector<uint8_t> audio(second.begin() + static_cast<std::ptrdiff_t>(info_len),
                                          second.end());
-        Mp3Decoder alone_dec;
-        const DecodeOutput alone = decode_stream(alone_dec, audio.data(), audio.size());
-        CHECK(!alone.errored);
-        const size_t audio_frames = alone.pcm.size() / (1152 * 2);
+        const size_t audio_frames = second_ref.pcm.size() / (1152 * 2);
         CHECK(audio_frames > 70);
         for (size_t chunk : {SIZE_MAX, static_cast<size_t>(1), static_cast<size_t>(97)}) {
             Mp3Decoder dec;
@@ -1998,12 +1998,9 @@ static bool test_free_format() {
             CHECK(!out.errored);
             CHECK_EQ(out.decode_errors, 0);
             CHECK_EQ(out.info_ready_events, 1);
-            CHECK_EQ(out.pcm.size(), noxing_ref.pcm.size() + (audio_frames + 1) * 1152 * 2);
-            // After a couple of frames the filterbank and bit reservoir hold
-            // only the second stream: the rest matches its lone decode
-            const size_t tail = (audio_frames - 2) * 1152 * 2;
-            CHECK(std::equal(out.pcm.end() - static_cast<std::ptrdiff_t>(tail), out.pcm.end(),
-                             alone.pcm.end() - static_cast<std::ptrdiff_t>(tail)));
+            CHECK_EQ(out.pcm.size(), noxing_ref.pcm.size() + second_ref.pcm.size());
+            CHECK(std::equal(second_ref.pcm.begin(), second_ref.pcm.end(),
+                             out.pcm.begin() + static_cast<std::ptrdiff_t>(noxing_ref.pcm.size())));
         }
         const DecodeOutput whole = [&both] {
             Mp3Decoder dec;
@@ -4249,6 +4246,256 @@ static bool test_progress_contract() {
     return true;
 }
 
+// The files' bytes one after the other
+static std::vector<uint8_t> join_bytes(std::initializer_list<std::vector<uint8_t>> parts) {
+    std::vector<uint8_t> out;
+    for (const std::vector<uint8_t>& part : parts) {
+        out.insert(out.end(), part.begin(), part.end());
+    }
+    return out;
+}
+
+// Decode `data` whole, in chunks, and in chunks with empty calls between them.
+// All must succeed and give the same PCM, returned in `out`.
+static bool decode_joined(const char* name, const std::vector<uint8_t>& data, DecodeOutput& out) {
+    Mp3Decoder whole;
+    out = decode_stream(whole, data.data(), data.size());
+    bool ok = !out.errored;
+    for (size_t chunk : {static_cast<size_t>(100), static_cast<size_t>(1)}) {
+        Mp3Decoder dec;
+        const DecodeOutput chunked = decode_stream(dec, data.data(), data.size(), chunk);
+        ok = ok && !chunked.errored && outputs_equal(out, chunked);
+    }
+    const DecodeOutput polled = decode_with_empty_polls(data, 100);
+    ok = ok && !polled.errored && polled.info_changed_events == 0 && polled.pcm == out.pcm;
+    if (!ok) {
+        std::printf("    %s: error, or output depends on the input's chunks\n", name);
+    }
+    return ok;
+}
+
+// Check that `pcm` is `first` and then `second`. The first `blend` samples of
+// `second` are not compared: with no Xing/Info header there is no start trim to
+// drop the frame that the end of the first track still overlaps.
+static bool is_joined(const char* name, const std::vector<int16_t>& pcm,
+                      const std::vector<int16_t>& first, const std::vector<int16_t>& second,
+                      size_t blend = 0) {
+    const std::ptrdiff_t skip = static_cast<std::ptrdiff_t>(blend);
+    const std::ptrdiff_t split = static_cast<std::ptrdiff_t>(first.size());
+    if (pcm.size() != first.size() + second.size() ||
+        !std::equal(first.begin(), first.end(), pcm.begin()) ||
+        !std::equal(second.begin() + skip, second.end(), pcm.begin() + split + skip)) {
+        std::printf("    %s: %zu samples, expected %zu + %zu, or their content differs\n", name,
+                    pcm.size(), first.size(), second.size());
+        return false;
+    }
+    return true;
+}
+
+// Files of one format joined end to end must all play, each with its own
+// gapless trims: a Xing/Info header, a tag, or the frame after the last one the
+// header counted starts a new track.
+static bool test_joined_tracks() {
+    const std::vector<uint8_t> xing = read_file("sine_stereo_44100.mp3");
+    const std::vector<uint8_t> plain = read_file("sine_stereo_44100_noxing.mp3");
+    CHECK(!xing.empty() && !plain.empty());
+    const DecodeOutput xing_ref = reference_decode("sine_stereo_44100.mp3");
+    const DecodeOutput plain_ref = reference_decode("sine_stereo_44100_noxing.mp3");
+    CHECK_EQ(xing_ref.pcm.size(), 2 * 88200);
+    CHECK_EQ(plain_ref.pcm.size(), 2 * 89856);
+    // The first frame after a joint without a start trim (stereo samples)
+    const size_t blend = static_cast<size_t>(2) * 1152;
+
+    std::vector<uint8_t> id3v1 = {'T', 'A', 'G'};
+    id3v1.resize(128, 0x20);
+    const std::vector<uint8_t> id3v2 = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0};
+    // An APE tag without items: header (flags bit 29) and footer
+    std::vector<uint8_t> ape_footer = {'A', 'P',  'E',  'T', 'A', 'G', 'E',
+                                       'X', 0xD0, 0x07, 0,   0,   32};
+    ape_footer.resize(32, 0);
+    ape_footer[23] = 0x80;
+    std::vector<uint8_t> ape_header = ape_footer;
+    ape_header[23] = 0xA0;
+    const std::vector<uint8_t> ape = join_bytes({ape_header, ape_footer});
+
+    // Damage to the first track: frames lost, and a frame's side information
+    // overwritten so that it fails to decode or decodes as something else
+    const std::vector<size_t> starts = frame_starts(xing);
+    CHECK(starts.size() > 40);
+    const size_t lost_frames = 3;
+    std::vector<uint8_t> lost = xing;
+    lost.erase(lost.begin() + static_cast<std::ptrdiff_t>(starts[20]),
+               lost.begin() + static_cast<std::ptrdiff_t>(starts[20 + lost_frames]));
+    std::vector<uint8_t> broken = xing;
+    std::fill_n(broken.begin() + static_cast<std::ptrdiff_t>(starts[30]) + 4, 32, uint8_t{0xFF});
+
+    DecodeOutput out;
+    const struct {
+        const char* name{nullptr};
+        std::vector<uint8_t> tag;
+    } joints[] = {{"no tag", {}},
+                  {"ID3v2", id3v2},
+                  {"ID3v1", id3v1},
+                  {"APE", ape},
+                  {"APE + ID3v1 + ID3v2", join_bytes({ape, id3v1, id3v2})}};
+    const struct {
+        const char* name{nullptr};
+        const std::vector<uint8_t>* data{nullptr};
+    } firsts[] = {{"whole", &xing}, {"lost frames", &lost}, {"broken frame", &broken}};
+    for (const auto& first : firsts) {
+        DecodeOutput first_ref;
+        CHECK(decode_joined(first.name, *first.data, first_ref));
+        for (const auto& joint : joints) {
+            const std::string name = std::string(first.name) + ", " + joint.name;
+            CHECK(decode_joined(name.c_str(), join_bytes({*first.data, joint.tag, xing}), out));
+            CHECK(is_joined((name + ", Xing").c_str(), out.pcm, first_ref.pcm, xing_ref.pcm));
+
+            // Nothing marks this joint, so the count runs on into the second
+            // track (checked below)
+            if (first.data == &lost && joint.tag.empty()) {
+                continue;
+            }
+            CHECK(decode_joined(name.c_str(), join_bytes({*first.data, joint.tag, plain}), out));
+            CHECK(is_joined((name + ", no Xing").c_str(), out.pcm, first_ref.pcm, plain_ref.pcm,
+                            blend));
+        }
+    }
+
+    // The first track's end trim (less than a frame here) falls in the second
+    // one, as many frames in as were lost. The rest plays.
+    DecodeOutput lost_ref;
+    CHECK(decode_joined("lost", lost, lost_ref));
+    CHECK(decode_joined("lost, unmarked", join_bytes({lost, plain}), out));
+    const size_t untrimmed = lost_ref.pcm.size() + plain_ref.pcm.size();
+    CHECK(out.pcm.size() < untrimmed && out.pcm.size() > untrimmed - blend);
+    const std::ptrdiff_t tail =
+        static_cast<std::ptrdiff_t>(plain_ref.pcm.size() - ((lost_frames + 1) * blend));
+    CHECK(std::equal(plain_ref.pcm.end() - tail, plain_ref.pcm.end(), out.pcm.end() - tail));
+
+    // A track without a header before one with, and more than two tracks
+    CHECK(decode_joined("no Xing, Xing", join_bytes({plain, xing}), out));
+    CHECK(is_joined("no Xing, Xing", out.pcm, plain_ref.pcm, xing_ref.pcm));
+    CHECK(decode_joined("three", join_bytes({xing, plain, xing}), out));
+    CHECK_EQ(out.pcm.size(), (2 * xing_ref.pcm.size()) + plain_ref.pcm.size());
+
+    // Every kind of stream with a header, joined to itself
+    for (const Fixture& fx : FIXTURES) {
+        if (!fx.has_xing) {
+            continue;
+        }
+        const std::vector<uint8_t> file = read_file(fx.file);
+        const DecodeOutput ref = reference_decode(fx.file);
+        CHECK(!ref.errored);
+        CHECK(decode_joined(fx.file, join_bytes({file, file}), out));
+        CHECK(is_joined(fx.file, out.pcm, ref.pcm, ref.pcm));
+    }
+
+    // A tag between a header and its audio ends nothing: both trims apply
+    const std::ptrdiff_t info_end = static_cast<std::ptrdiff_t>(starts[1]);
+    const std::vector<uint8_t> info(xing.begin(), xing.begin() + info_end);
+    const std::vector<uint8_t> audio(xing.begin() + info_end, xing.end());
+    CHECK(decode_joined("tag after Info", join_bytes({info, id3v1, audio, xing}), out));
+    CHECK(is_joined("tag after Info", out.pcm, xing_ref.pcm, xing_ref.pcm));
+
+#ifdef MICRO_MP3_FREE_FORMAT
+    // A free-format frame is decoded with the 4 bytes after it buffered. Those
+    // may start a tag, which must not undo the end trim of that last frame, but
+    // still end the track if frames were lost before it.
+    {
+        const std::vector<uint8_t> free = read_file("sine_stereo_44100_free.mp3");
+        const DecodeOutput free_ref = reference_decode("sine_stereo_44100_free.mp3");
+        CHECK(!free_ref.errored);
+        CHECK(decode_joined("free, ID3v1", join_bytes({free, id3v1}), out));
+        CHECK(out.pcm == free_ref.pcm);
+
+        // Frames are 489 or 490 bytes: find the headers 20 and 23 frames in
+        std::vector<size_t> heads;
+        for (size_t pos = 0; pos + 4 <= free.size() && heads.size() <= 23;) {
+            heads.push_back(pos);
+            pos += 489 + static_cast<size_t>((free[pos + 2] >> 1) & 0x01);
+            CHECK(free[pos] == 0xFF && free[pos + 1] == free[1]);
+        }
+        std::vector<uint8_t> free_lost = free;
+        free_lost.erase(free_lost.begin() + static_cast<std::ptrdiff_t>(heads[20]),
+                        free_lost.begin() + static_cast<std::ptrdiff_t>(heads[23]));
+        DecodeOutput free_lost_ref;
+        CHECK(decode_joined("free, lost frames", free_lost, free_lost_ref));
+        CHECK(decode_joined("free, lost frames, ID3v1, no Xing",
+                            join_bytes({free_lost, id3v1, plain}), out));
+        CHECK(is_joined("free, lost frames, ID3v1, no Xing", out.pcm, free_lost_ref.pcm,
+                        plain_ref.pcm, blend));
+    }
+#endif
+
+    // Output buffers smaller than a frame: the first track's last samples are
+    // still pending when the second one's header or tag comes up
+    for (const std::vector<uint8_t>& data :
+         {join_bytes({xing, xing}), join_bytes({xing, plain}), join_bytes({xing, id3v1, plain}),
+          join_bytes({lost, id3v2, xing})}) {
+        Mp3Decoder dec;
+        const DecodeOutput ref = decode_stream(dec, data.data(), data.size());
+        CHECK(!ref.errored);
+        for (size_t frames : {static_cast<size_t>(1), static_cast<size_t>(33),
+                              static_cast<size_t>(1151), kVaryingFrames}) {
+            for (size_t chunk : {static_cast<size_t>(SIZE_MAX), static_cast<size_t>(100)}) {
+                std::vector<int16_t> pcm;
+                PartialStats stats;
+                CHECK(decode_partial(data, frames, chunk, micro_mp3::MP3_EQ_FLAT, pcm, stats));
+                CHECK(pcm == ref.pcm);
+            }
+        }
+    }
+    return true;
+}
+
+// A Xing/Info header whose frame count is wrong must not silence the file, or
+// the one after it
+static bool test_wrong_frame_count() {
+    const std::vector<uint8_t> xing = read_file("sine_stereo_44100.mp3");
+    const DecodeOutput ref = reference_decode("sine_stereo_44100.mp3");
+    CHECK(!ref.errored && xing.size() > 48);
+    // The count follows the magic (after the header and 32 bytes of side
+    // information) and the flags, whose bit 0 says that there is one
+    const size_t count_pos = 4 + 32 + 8;
+    CHECK((xing[count_pos - 1] & 0x01) != 0);
+    auto with_count = [&](uint32_t count) {
+        std::vector<uint8_t> file = xing;
+        for (size_t i = 0; i < 4; i++) {
+            file[count_pos + i] = static_cast<uint8_t>(count >> (24 - (8 * i)));
+        }
+        return file;
+    };
+    const uint32_t count = static_cast<uint32_t>(frame_starts(xing).size() - 1);
+
+    for (uint32_t wrong : {uint32_t{10}, count - 1, count + 1, count + 1000, uint32_t{0}}) {
+        const std::vector<uint8_t> file = with_count(wrong);
+        const std::string name = "count " + std::to_string(wrong);
+        DecodeOutput alone;
+        CHECK(decode_joined(name.c_str(), file, alone));
+        if (wrong != 0 && wrong < count) {
+            // Trimmed where the count ends (less than a frame), not at the end
+            CHECK_EQ(alone.pcm.size(), ref.pcm.size());
+        } else {
+            CHECK(alone.pcm.size() > ref.pcm.size());  // Padding kept
+        }
+        DecodeOutput out;
+        CHECK(decode_joined(name.c_str(), join_bytes({file, xing}), out));
+        CHECK(is_joined(name.c_str(), out.pcm, alone.pcm, ref.pcm));
+        CHECK(decode_joined(name.c_str(), join_bytes({xing, file}), out));
+        CHECK(is_joined(name.c_str(), out.pcm, ref.pcm, alone.pcm));
+    }
+
+    // Fewer samples than the trims: no end trim, nor the one of the track before
+    const std::vector<uint8_t> file = with_count(1);
+    DecodeOutput alone;
+    DecodeOutput out;
+    CHECK(decode_joined("count 1", file, alone));
+    CHECK(alone.pcm.size() > ref.pcm.size());
+    CHECK(decode_joined("Xing, count 1", join_bytes({xing, file}), out));
+    CHECK(is_joined("Xing, count 1", out.pcm, ref.pcm, alone.pcm));
+    return true;
+}
+
 struct TestCase {
     const char* name;
     bool (*fn)();
@@ -4277,6 +4524,8 @@ static const TestCase TESTS[] = {
     {"trailing_tags", test_trailing_tags},
     {"tag_lookalikes", test_tag_lookalikes},
     {"gapless_trim", test_gapless_trim},
+    {"joined_tracks", test_joined_tracks},
+    {"wrong_frame_count", test_wrong_frame_count},
     {"crc_validation", test_crc_validation},
     {"equalizer_presets", test_equalizer_presets},
     {"partial_output", test_partial_output},
