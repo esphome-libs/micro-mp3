@@ -20,6 +20,15 @@ fi
 
 cd "$ROOT_DIR"
 
+# Skip the OpenCore fork (see below) and every directory git ignores: build
+# output and local development folders
+IGNORED=(-i src/opencore-mp3dec)
+while IFS= read -r -d '' path; do
+    if [[ "$path" == */ ]]; then
+        IGNORED+=(-i "${path%/}")
+    fi
+done < <(git ls-files -z --others --ignored --exclude-standard --directory)
+
 # Suppressions:
 #   src/opencore-mp3dec -- third-party fork, not linted here (matches the -w
 #       build convention and clang-tidy exclusions)
@@ -43,13 +52,7 @@ cppcheck \
     --suppress='*:src/opencore-mp3dec/*' \
     --suppress=useStlAlgorithm \
     --suppress='functionStatic:include/micro_mp3/*' \
-    -i src/opencore-mp3dec \
-    -i tests/build \
-    -i tests/fuzz/build \
-    -i tests/conformance/build \
-    -i tests/xtensa_window/build \
-    -i host_examples/mp3_to_wav/build \
-    -i examples/decode_benchmark/build \
+    "${IGNORED[@]}" \
     -I include \
     -I src/opencore-mp3dec \
     src \
