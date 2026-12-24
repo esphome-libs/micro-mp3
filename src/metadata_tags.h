@@ -25,47 +25,41 @@
 
 namespace micro_mp3 {
 
-// Largest tag accepted mid-stream (after the first frame was probed).
-// Leading ID3v2 tags keep the full 256 MB the syncsafe size field can
-// express, but a mid-stream magic match can also be desynced garbage whose
-// fabricated size would silently swallow real audio, so bound the damage.
-// Genuine mid-stream tags come from stream stitching and are small; even
-// album art fits easily.
-constexpr size_t MP3_MAX_MIDSTREAM_TAG_SIZE = static_cast<size_t>(16) * 1024 * 1024;
+/// Kind of metadata tag
+enum class TagType : uint8_t {
+    NONE = 0,  ///< No tag
+    ID3V2,     ///< "ID3": before a stream, or between chained ones
+    ID3V1,     ///< "TAG": 128 bytes at the end of a stream
+    APE,       ///< "APETAGEX": usually at the end of a stream
+};
 
-// ID3v2: 10-byte header starting with "ID3".
-constexpr size_t MP3_ID3V2_HEADER_SIZE = 10;
+/// @brief Find the kind of tag that bytes could be the start of
+///
+/// Compares as much of each magic as there are bytes, so a single byte may do.
+///
+/// @param data The bytes
+/// @param len Number of bytes at data (may be 0)
+/// @param probed The stream's format is known: ID3v1 and APE tags, which follow
+///               a stream, only mean something then
+/// @return The kind of tag, or NONE
+TagType tag_prefix(const uint8_t* data, size_t len, bool probed);
 
-// ID3v1: fixed 128-byte trailer starting with "TAG".
-constexpr size_t MP3_ID3V1_TAG_SIZE = 128;
-constexpr size_t MP3_ID3V1_MAGIC_SIZE = 3;
+/// @brief Get how many bytes of a tag's start parse_tag_size() needs
+///
+/// @param tag Kind of tag
+/// @return Bytes, or 0 for NONE
+size_t tag_header_size(TagType tag);
 
-// APEv1/v2: 32-byte header/footer starting with "APETAGEX".
-constexpr size_t MP3_APE_BLOCK_SIZE = 32;
-constexpr size_t MP3_APE_MAGIC_SIZE = 8;
-constexpr uint8_t MP3_APE_MAGIC[MP3_APE_MAGIC_SIZE] = {'A', 'P', 'E', 'T', 'A', 'G', 'E', 'X'};
-
-// True if the first len bytes could begin an ID3v2 tag ("ID3" prefix).
-constexpr bool is_id3v2_prefix(const uint8_t* data, size_t len) {
-    // NOLINTNEXTLINE(readability-magic-numbers)
-    return len >= 1 && data[0] == 0x49 && (len < 2 || data[1] == 0x44) &&
-           (len < 3 || data[2] == 0x33);  // NOLINT(readability-magic-numbers)
-}
-
-// True if the first len bytes could begin an ID3v1 trailer ("TAG" prefix).
-constexpr bool is_id3v1_prefix(const uint8_t* data, size_t len) {
-    return len >= 1 && data[0] == 'T' && (len < 2 || data[1] == 'A') && (len < 3 || data[2] == 'G');
-}
-
-// True if the first len bytes could begin an APE tag ("APETAGEX" prefix).
-constexpr bool is_ape_prefix(const uint8_t* data, size_t len) {
-    for (size_t i = 0; i < len && i < MP3_APE_MAGIC_SIZE; i++) {
-        if (data[i] != MP3_APE_MAGIC[i]) {
-            return false;
-        }
-    }
-    return len >= 1;
-}
+/// @brief Parse the size of a tag that tag_prefix() found
+///
+/// @param tag Kind of tag
+/// @param data The tag's start
+/// @param len Bytes available at data, at least tag_header_size(tag)
+/// @param probed The stream's format is known: an ID3v2 tag over 16 MB is then
+///               taken for damaged audio instead
+/// @return Bytes to skip from data on (at least tag_header_size(tag)), or 0 if
+///         this is no plausible tag
+size_t parse_tag_size(TagType tag, const uint8_t* data, size_t len, bool probed);
 
 /// @brief Whether 4 bytes start an ID3v1, ID3v2 or APE tag
 ///
@@ -85,18 +79,5 @@ bool starts_tag(const uint8_t* next);
 /// @return Total tag size in bytes (header + body + optional footer),
 ///         or 0 if not a valid ID3v2 header (requires at least 10 bytes)
 size_t parse_id3v2_tag_size(const uint8_t* data, size_t len);
-
-/// @brief Parse the size of an APE tag from a header or footer block
-///
-/// The declared tag size covers the items and footer but not the header, so a
-/// header block (flags bit 29) skips 32 + size. A footer block encountered while
-/// reading forward means the items already went by (headerless APEv1), so only
-/// the 32 footer bytes remain to skip.
-///
-/// @param data Pointer to a potential 32-byte APE block, starting at its magic
-/// @param len Number of bytes available at data
-/// @return Bytes to skip from data on, or 0 if the block is not a plausible APE
-///         tag
-size_t parse_ape_tag_size(const uint8_t* data, size_t len);
 
 }  // namespace micro_mp3

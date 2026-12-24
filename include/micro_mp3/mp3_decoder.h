@@ -151,6 +151,9 @@ struct Mp3FrameInfo {
 // Outcome of measuring a free-format frame (src/free_format.h)
 enum class FreeLength : uint8_t;
 
+// Kind of metadata tag (src/metadata_tags.h)
+enum class TagType : uint8_t;
+
 /**
  * @brief Streaming MP3 Decoder
  *
@@ -501,17 +504,6 @@ private:
         DOUBTED,    ///< Those bytes started no frame: wait for them from now on
     };
 
-    /// Classification of a short unvalidated fragment held in input_buffer_.
-    /// Recorded when the fragment is buffered, so tag detection never has to
-    /// infer intent from buffer content alone (a mid-stream frame fragment
-    /// whose bytes happen to spell a tag magic must not be treated as a tag).
-    enum class PendingTag : uint8_t {
-        NONE,   ///< Frame data or garbage; the decode paths resync as needed
-        ID3V2,  ///< Bytes so far match a prefix of an ID3v2 "ID3" header
-        ID3V1,  ///< Bytes so far match a prefix of an ID3v1 "TAG" trailer
-        APE,    ///< Bytes so far match a prefix of an "APETAGEX" APE tag
-    };
-
     // ========================================
     // Internal Helpers
     // ========================================
@@ -651,17 +643,32 @@ private:
     /// @param info The frame's header, with its measured frame_length
     void accept_free_frame(const Mp3FrameInfo& info);
 
-    /// @brief Classify a short unvalidated fragment being buffered
+    /// @brief Skip a metadata tag at the current input position
     ///
-    /// Determines whether the bytes could begin a metadata tag (a prefix of
-    /// "ID3", or, once the stream is probed, of "TAG" or "APETAGEX") so the
-    /// tag-continuation logic in decode() may finish parsing it. A real frame
-    /// fragment always starts with 0xFF and classifies as NONE.
+    /// Handles ID3v2 tags (leading, or mid-stream for chained files) plus, once
+    /// the stream is probed, ID3v1 and APE tags, which sit at the end of a file
+    /// or between chained tracks. A tag may arrive in any number of pieces: the
+    /// start of its header is buffered until it is whole (pending_tag_), and the
+    /// rest is skipped as it comes (tag_skip_remaining_).
     ///
-    /// @param data Fragment bytes
-    /// @param len Number of bytes at data (may be 0)
-    /// @return The PendingTag classification for the fragment
-    PendingTag classify_fragment(const uint8_t* data, size_t len) const;
+    /// @param input     The call's input
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Bytes of the tag taken, if this returns true
+    /// @return true if the call ends here, as MP3_NEED_MORE_DATA; false if the
+    ///         input (or buffer) does not start with a tag
+    bool skip_tag(const uint8_t* input, size_t input_len, size_t& bytes_consumed);
+
+    /// @brief Buffer input too short to tell what it is
+    ///
+    /// Records in pending_tag_ whether it could be the start of a tag, so that
+    /// skip_tag() never has to infer that from buffer content alone: a
+    /// mid-stream frame fragment whose bytes happen to spell a tag magic must
+    /// not be treated as a tag. A real frame fragment always starts with 0xFF.
+    ///
+    /// @param input     The input, all of which is buffered (the buffer is empty)
+    /// @param input_len Bytes at input
+    /// @param[out] bytes_consumed Set to input_len
+    void hold_fragment(const uint8_t* input, size_t input_len, size_t& bytes_consumed);
 
     /// @brief Classify a complete frame and, if it is a Xing/Info header frame,
     ///        arm the gapless start and end trim state
@@ -718,8 +725,8 @@ private:
     /// buffered candidate. They start at a frame boundary, so a tag there is
     /// skipped like one found in the input: a whole buffered tag is removed
     /// and the bytes after it classified in turn, a tag running past the
-    /// buffer is skipped from the input, and the start of a tag header goes
-    /// to the tag-continuation paths.
+    /// buffer is skipped from the input, and the start of a tag header is
+    /// left to skip_tag().
     void classify_leftover();
 
     /// @brief Drop the internal buffer's first byte and resync on the next candidate
@@ -835,11 +842,11 @@ private:
     Mp3Equalizer equalizer_{MP3_EQ_FLAT};  // Equalizer preset (applied per-frame during decode)
     bool free_stream_{false};              // The current stream is free format
     bool initialized_{false};              // True after decoder memory is allocated and set up
-    uint8_t output_channels_{0};  // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
-    uint8_t pending_steps_{0};    // 32-frame synthesis time steps not yet output
-    uint8_t staged_begin_{0};     // Next frame of a split step in the step buffer
-    uint8_t staged_end_{0};       // End of the kept frames in the step buffer
-    PendingTag pending_tag_{PendingTag::NONE};  // What the buffered fragment was classified as
+    uint8_t output_channels_{0};      // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
+    uint8_t pending_steps_{0};        // 32-frame synthesis time steps not yet output
+    uint8_t staged_begin_{0};         // Next frame of a split step in the step buffer
+    uint8_t staged_end_{0};           // End of the kept frames in the step buffer
+    TagType pending_tag_{};           // Tag the buffered fragment may start (0 = NONE)
     bool probe_done_{false};          // True after first frame header parsed (probe complete)
     bool vbr_header_checked_{false};  // Set once the first frame was checked for a Xing/Info header
     Mp3Version version_{MP3_MPEG1};

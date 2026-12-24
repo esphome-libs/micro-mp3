@@ -2648,6 +2648,71 @@ static bool test_trailing_tags() {
     return true;
 }
 
+// Bytes that look like a tag but are none must not swallow audio, and what
+// counts as a tag depends on whether the stream has started.
+static bool test_tag_lookalikes() {
+    const DecodeOutput ref = reference_decode("sine_stereo_44100_noxing.mp3");
+    CHECK(!ref.errored);
+    const std::vector<uint8_t> file = read_file("sine_stereo_44100_noxing.mp3");
+    const std::vector<size_t> starts = frame_starts(file);
+    CHECK(starts.size() > 6);
+
+    auto insert_at = [&](size_t pos, const std::vector<uint8_t>& bytes) {
+        std::vector<uint8_t> data = file;
+        data.insert(data.begin() + static_cast<std::ptrdiff_t>(pos), bytes.begin(), bytes.end());
+        return data;
+    };
+
+    // An APE header block that declares 1000 bytes
+    std::vector<uint8_t> ape = {'A',  'P',  'E', 'T', 'A', 'G', 'E', 'X', 0xD0, 0x07, 0, 0,
+                                0xE8, 0x03, 0,   0,   1,   0,   0,   0,   0,    0,    0, 0xA0};
+    ape.resize(32, 0);
+
+    struct Case {
+        const char* name{nullptr};
+        std::vector<uint8_t> data;
+    };
+    const Case cases[] = {
+        // ID3v1 and APE tags follow a stream. Before one they are junk, and
+        // the frames right behind them are not part of a tag.
+        {"leading TAG", insert_at(0, {'T', 'A', 'G'})},
+        {"leading APE header", insert_at(0, ape)},
+        // Starts like a tag, but the rest of the magic does not follow
+        {"T between frames", insert_at(starts[5], {'T', 0, 0})},
+        {"AP between frames", insert_at(starts[5], {'A', 'P', 0, 0})},
+        {"ID between frames", insert_at(starts[5], {'I', 'D', 0, 0})},
+    };
+    for (const Case& c : cases) {
+        for (const size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(7), SIZE_MAX}) {
+            Mp3Decoder dec;
+            const DecodeOutput got = decode_stream(dec, c.data.data(), c.data.size(), chunk);
+            if (got.errored || got.pcm != ref.pcm) {
+                std::printf("%s, chunk %zu: %zu samples, expected %zu\n", c.name, chunk,
+                            got.pcm.size(), ref.pcm.size());
+                return false;
+            }
+        }
+    }
+
+    // An ID3v2 tag of 17 MB (syncsafe size) is a tag before the stream and
+    // damaged audio within it: the audio behind it plays only in the second case
+    const std::vector<uint8_t> id3 = {'I', 'D', '3', 4, 0, 0, 0x08, 0x40, 0, 0};
+    for (const size_t chunk : {static_cast<size_t>(3), static_cast<size_t>(4096)}) {
+        const std::vector<uint8_t> leading = insert_at(0, id3);
+        Mp3Decoder before;
+        const DecodeOutput skipped = decode_stream(before, leading.data(), leading.size(), chunk);
+        CHECK(!skipped.header_ready);
+        CHECK(skipped.pcm.empty());
+
+        const std::vector<uint8_t> inside = insert_at(starts[5], id3);
+        Mp3Decoder within;
+        const DecodeOutput played = decode_stream(within, inside.data(), inside.size(), chunk);
+        CHECK(!played.errored);
+        CHECK(played.pcm == ref.pcm);
+    }
+    return true;
+}
+
 // Longest run of consecutive near-silent samples (|x| <= 16) in interleaved
 // PCM. A pure sine fixture never sustains one; a muted frame yields >= 1152.
 static size_t longest_quiet_run(const std::vector<int16_t>& pcm) {
@@ -4092,6 +4157,7 @@ static const TestCase TESTS[] = {
     {"random_cut_points", test_random_cut_points},
     {"id3v2_skip", test_id3v2_skip},
     {"trailing_tags", test_trailing_tags},
+    {"tag_lookalikes", test_tag_lookalikes},
     {"gapless_trim", test_gapless_trim},
     {"crc_validation", test_crc_validation},
     {"equalizer_presets", test_equalizer_presets},
