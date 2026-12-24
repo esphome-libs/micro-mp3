@@ -314,8 +314,8 @@ jobs:
           key: ${{ env.CCACHE_KEY_PREFIX }}${{ github.sha }}
 
   # The host tests never build the Xtensa polyphase window assembly; this runs it against the C
-  # version under Espressif's QEMU, on each core that uses it and behind the ESP32 PSRAM cache
-  # workaround check (tests/xtensa_window).
+  # version under Espressif's QEMU, on each core that uses it and with the stores fenced for
+  # the ESP32 PSRAM cache workaround (tests/xtensa_window).
   xtensa-window:
     name: Xtensa window (${{ matrix.config }})
     runs-on: ubuntu-26.04

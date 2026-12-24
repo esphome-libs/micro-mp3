@@ -181,42 +181,54 @@ The P4 decodes about 1.3x faster per stream than the S3 and scales nearly linear
 
 Measured on an ESP32 (rev v1.0) with flash at 80 MHz in DIO mode and PSRAM at 80 MHz, as `sdkconfig.defaults.esp32` sets.
 
-This chip is older than revision 3, so ESP-IDF's PSRAM cache workaround is on, and the Xtensa polyphase window (`pvmp3_polyphase_filter_window_xtensa.S`) runs only while its output and stack are in internal RAM. The benchmark's PCM buffer is in PSRAM here, so every call takes the C window and these numbers are the C decoder's. On revision 3 and later the workaround is off and the assembly always runs. See [ESP32 without PSRAM](#esp32-without-psram-240-mhz-40-mhz-dio-flash) for the ESP32 with the assembly window. ESP-IDF requires 80 MHz flash before it allows 80 MHz PSRAM (at 40 MHz flash, `CONFIG_SPIRAM_SPEED_80M` silently falls back to 40 MHz). Before using these clocks in an application, note that some ESP32-WROVER-B and -E batches run flash at 80 MHz but PSRAM only at 40 MHz, and fail at boot with "PSRAM chip not found or not supported". Set `CONFIG_SPIRAM_SPEED_40M=y` on those boards.
+This chip is older than revision 3, so the build needs ESP-IDF's PSRAM cache workaround, which is on by default. With it, the Xtensa polyphase window (`pvmp3_polyphase_filter_window_xtensa.S`) fences each of its stores, and GCC those of the C++ code. A build for revision 3 and later only (`CONFIG_ESP32_REV_MIN_3=y`) turns the workaround off and needs no fences.
+
+ESP-IDF requires 80 MHz flash before it allows 80 MHz PSRAM (at 40 MHz flash, `CONFIG_SPIRAM_SPEED_80M` silently falls back to 40 MHz). Before using these clocks in an application, note that some ESP32-WROVER-B and -E batches run flash at 80 MHz but PSRAM only at 40 MHz, and fail at boot with "PSRAM chip not found or not supported". Set `CONFIG_SPIRAM_SPEED_40M=y` on those boards.
 
 **MP3 64kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 4.2s | 0.139 (7.2x) | Single task on one core |
-| 2 | 8.9s | ~0.298 (3.4x) | One task per core |
-| 3 | 15.0s | ~0.501 (2.0x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 20.3s | ~0.677 (1.5x) | Two tasks per core |
+| 1 | 3.6s | 0.120 (8.4x) | Single task on one core |
+| 2 | 9.0s | ~0.298 (3.4x) | One task per core |
+| 3 | 14.2s | ~0.471 (2.1x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 19.9s | ~0.664 (1.5x) | Two tasks per core |
 
 **MP3 128kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 4.9s | 0.162 (6.2x) | Single task on one core |
+| 1 | 4.3s | 0.142 (7.0x) | Single task on one core |
 | 2 | 10.3s | ~0.342 (2.9x) | One task per core |
-| 3 | 17.1s | ~0.570 (1.8x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 22.4s | ~0.744 (1.3x) | Two tasks per core |
+| 3 | 16.1s | ~0.535 (1.9x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 22.5s | ~0.749 (1.3x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 5.5s | 0.185 (5.4x) | Single task on one core |
-| 2 | 11.6s | ~0.385 (2.6x) | One task per core |
-| 3 | 18.4s | ~0.613 (1.6x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 25.2s | ~0.840 (1.2x) | Two tasks per core |
+| 1 | 4.9s | 0.162 (6.2x) | Single task on one core |
+| 2 | 11.5s | ~0.383 (2.6x) | One task per core |
+| 3 | 18.5s | ~0.616 (1.6x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 25.3s | ~0.844 (1.2x) | Two tasks per core |
 
-A single MP3 stream decodes 5.4x to 7.2x faster than real-time on the ESP32 with PSRAM, depending on bitrate: its PSRAM is quad rather than octal, and one small cache per core serves both code from flash and data in PSRAM. Per-task time roughly doubles with two concurrent streams under PSRAM bus contention. Four streams still decode in real time at all three bitrates.
+A single MP3 stream decodes 6.2x to 8.4x faster than real-time on the ESP32 with PSRAM, depending on bitrate: its PSRAM is quad rather than octal, and one small cache per core serves both code from flash and data in PSRAM. Per-task time grows about 2.4x with two concurrent streams under PSRAM bus contention. Four streams still decode in real time at all three bitrates.
 
-The single task runs on core 0. The same task pinned to core 1 takes about 40% less time: ESP-IDF maps the first 2 MB of PSRAM through core 0's cache whichever core reads it, so on core 1 the decoder state and the code no longer compete for one cache. An application with an otherwise idle core 0 can gain from decoding on core 1.
+##### Core 0 and core 1
+
+The single task in the tables above runs on core 0. The same task pinned to core 1 takes 45% to 48% less time:
+
+| Clip | Core 0 | Core 1 |
+| ---- | ------ | ------ |
+| 64kbps | 3.6s, 0.120 (8.4x) | 1.9s, 0.062 (16.2x) |
+| 128kbps | 4.3s, 0.142 (7.0x) | 2.3s, 0.076 (13.1x) |
+| 320kbps | 4.9s, 0.162 (6.2x) | 2.7s, 0.089 (11.2x) |
+
+ESP-IDF maps the first 2 MB of PSRAM through core 0's cache whichever core reads it, so on core 1 the decoder's data and its code no longer compete for one cache. The gain depends on two things that hold in this benchmark: the decoder's memory is in those first 2 MB, and core 0 is idle, leaving its cache to the decoder. An application whose core 0 is mostly idle can gain from decoding on core 1. To repeat the core 1 runs, pin the task to core 1 in `main/decode_benchmark.cpp` and build with `DECODE_BENCH_MAX_CONCURRENT_TASKS=1`.
 
 #### ESP32 without PSRAM (240 MHz, 40 MHz DIO flash)
 
-The same ESP32 (rev v1.0) with PSRAM disabled and flash at 40 MHz in DIO mode, a common setup for plain ESP32 modules. Decoder state and the PCM buffer are in internal RAM (27,660 bytes per stream), so the assembly window runs. To build it, add these settings in a file of their own and list it after the example's defaults:
+The same ESP32 (rev v1.0) with PSRAM disabled and flash at 40 MHz in DIO mode, a common setup for plain ESP32 modules. Decoder state and the PCM buffer are in internal RAM (27,660 bytes per stream). To build it, add these settings in a file of their own and list it after the example's defaults:
 
 ```text
 CONFIG_SPIRAM=n
@@ -255,7 +267,7 @@ idf.py -B build/esp32-nopsram -DSDKCONFIG=build/esp32-nopsram/sdkconfig "-DSDKCO
 | 3 | 5.0s | ~0.167 (6.0x) | Core 0 has 2 tasks, core 1 has 1 |
 | 4 | 5.0s | ~0.167 (6.0x) | Two tasks per core |
 
-With nothing in PSRAM the ESP32 decodes 2.2x to 2.5x faster than with it, and two streams (one per core) take only 1-2% more wall-clock time than one, since there is no shared PSRAM bus.
+With nothing in PSRAM the ESP32 decodes 1.9x to 2.2x faster than with it, and two streams (one per core) take only 1-2% more wall-clock time than one, since there is no shared PSRAM bus.
 
 ### Code placement on the original ESP32
 

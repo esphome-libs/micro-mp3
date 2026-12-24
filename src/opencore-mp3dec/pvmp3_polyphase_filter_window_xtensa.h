@@ -8,15 +8,13 @@
  * the 16-bit density instructions: the ESP32 and ESP32-S3 have all of them.
  * The ESP32-S2 has no LOOPS option and keeps the C version.
  *
- * ESP32s before revision 3 can lose a store to PSRAM when an interrupt lands
- * during the cache line fill. With CONFIG_SPIRAM_CACHE_WORKAROUND, ESP-IDF
- * compiles everything with -mfix-esp32-psram-cache-issue so GCC fences such
- * stores; hand-written assembly gets no fence. The kernel stores to outPcm and
- * to its stack frame, so in that configuration (PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
- * the assembly is named pvmp3_polyphase_filter_window_xtensa and
- * pvmp3_polyphase_filter_window.cpp defines pvmp3_polyphase_filter_window()
- * as a check that runs it only when outPcm and the stack are both in internal
- * RAM, and the C version otherwise.
+ * ESP32s before revision 3 can lose a store to PSRAM that misses the cache, and
+ * a later load then reads the old value. With CONFIG_SPIRAM_CACHE_WORKAROUND,
+ * ESP-IDF compiles everything with -mfix-esp32-psram-cache-issue so GCC fences
+ * stores; hand-written assembly gets no fence, so the kernel puts STORE_BARRIER
+ * after every store, the two to its stack frame included. Other instructions
+ * between the store and the load are no substitute: hundreds of cycles apart,
+ * the store can still be lost.
  *
  * Define MICRO_MP3_NO_ASM (for C, C++ and assembly alike) to force the C
  * version.
@@ -35,9 +33,14 @@
 #include <xtensa/config/core-isa.h>
 #if XCHAL_HAVE_MUL32_HIGH && XCHAL_HAVE_CLAMPS && XCHAL_HAVE_LOOPS && XCHAL_HAVE_DENSITY
 #define PVMP3_POLYPHASE_WINDOW_XTENSA 1
-#if defined(CONFIG_SPIRAM_CACHE_WORKAROUND)
-#define PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD 1
 #endif
+#endif
+
+#ifdef __ASSEMBLER__
+#if defined(CONFIG_SPIRAM_CACHE_WORKAROUND)
+#define STORE_BARRIER memw
+#else
+#define STORE_BARRIER
 #endif
 #endif
 

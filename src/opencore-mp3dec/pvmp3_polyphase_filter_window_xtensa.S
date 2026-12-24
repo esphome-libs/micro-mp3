@@ -27,6 +27,8 @@
  * and an ISYNC), a few cycles once per call. Inside the loop a0 holds data,
  * so a backtrace taken there shows no valid caller.
  *
+ * STORE_BARRIER follows every store (see the header).
+ *
  * l32i offsets stop at 1020 bytes and the taps span 1920, so each of pt_1 and
  * pt_2 has a second pointer 1024 bytes on.
  *
@@ -43,22 +45,17 @@
 
 #if defined(PVMP3_POLYPHASE_WINDOW_XTENSA)
 
-/* Under the ESP32 PSRAM cache workaround a C check calls this (see the header) */
-#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
-#define WINDOW_FN pvmp3_polyphase_filter_window_xtensa
-#else
-#define WINDOW_FN pvmp3_polyphase_filter_window
-#endif
-
-    .section .text.WINDOW_FN, "ax", @progbits
+    .section .text.pvmp3_polyphase_filter_window, "ax", @progbits
     .literal_position
     .align  4
-    .global WINDOW_FN
-    .type   WINDOW_FN, @function
-WINDOW_FN:
+    .global pvmp3_polyphase_filter_window
+    .type   pvmp3_polyphase_filter_window, @function
+pvmp3_polyphase_filter_window:
     entry   a1, 32
     s32i    a0, a1, 0               /* a0 becomes a temporary; restored at the end */
+    STORE_BARRIER
     s32i    a3, a1, 4               /* outPcm, for outPcm[0] at the end */
+    STORE_BARRIER
     slli    a4, a4, 1               /* output step: 2 * nch bytes */
     slli    a5, a4, 5
     add.n   a5, a5, a3
@@ -193,7 +190,9 @@ WINDOW_FN:
     clamps  a10, a10, 15
     clamps  a11, a11, 15
     s16i    a10, a3, 0
+    STORE_BARRIER
     s16i    a11, a5, 0
+    STORE_BARRIER
     add.n   a3, a3, a4
     sub     a5, a5, a4
 .Lwindow_j_end:
@@ -307,10 +306,12 @@ WINDOW_FN:
     clamps  a11, a11, 15
     l32i    a12, a1, 4
     s16i    a10, a12, 0             /* outPcm[0] */
+    STORE_BARRIER
     s16i    a11, a3, 0              /* outPcm[16 * nch]: where the loop left a3 */
+    STORE_BARRIER
     l32i    a0, a1, 0
     retw.n
 
-    .size   WINDOW_FN, . - WINDOW_FN
+    .size   pvmp3_polyphase_filter_window, . - pvmp3_polyphase_filter_window
 
 #endif

@@ -7,9 +7,12 @@ Needs an ESP-IDF environment (idf.py, esptool.py) and qemu-system-xtensa
 (python $IDF_PATH/tools/idf_tools.py install qemu-xtensa). Exits 0 only when
 the firmware prints XTENSA_WINDOW_PASS after every line its configuration
 requires: the window it built, and for esp32_psram the check with the output
-in PSRAM and the checks of which path the PSRAM guard took. Without them a
-PASS could come from the C window checked against itself, or from a PSRAM run
-whose PSRAM settings were lost.
+in PSRAM. Without them a PASS could come from the C window checked against
+itself, or from a PSRAM run whose PSRAM settings were lost.
+
+QEMU does not emulate the PSRAM bug of ESP32s before revision 3, so for
+esp32_psram the script also disassembles the firmware and fails unless a MEMW
+follows every store in the window.
 """
 
 import os
@@ -23,12 +26,8 @@ HERE = Path(__file__).resolve().parent
 TIMEOUT_S = 600
 
 WINDOW_ASM = "window: Xtensa assembly"
-WINDOW_ASM_GUARDED = "window: Xtensa assembly behind the PSRAM cache workaround check"
 KERNEL_IN_PSRAM = "kernel vs C, output in PSRAM:"
-# The PSRAM guard's path checks (the firmware fails them itself on a wrong path)
-GUARD_INTERNAL = "guard, output in internal RAM:"
-GUARD_PSRAM_STACK = "guard, output in internal RAM, stack in PSRAM:"
-GUARD_PSRAM = "guard, output in PSRAM:"
+WINDOW_SYMBOL = "mmp3_pvmp3_polyphase_filter_window"
 
 # name: (IDF target, sdkconfig defaults, QEMU machine, lines that must appear)
 # A required line ending in ":" must start an output line; any other must be
@@ -37,13 +36,27 @@ CONFIGS = {
     "esp32": ("esp32", ["sdkconfig.defaults"], "esp32", [WINDOW_ASM]),
     "esp32s3": ("esp32s3", ["sdkconfig.defaults"], "esp32s3", [WINDOW_ASM]),
     "esp32_psram": ("esp32", ["sdkconfig.defaults", "psram.defaults"], "esp32",
-                    [WINDOW_ASM_GUARDED, KERNEL_IN_PSRAM,
-                     GUARD_INTERNAL, GUARD_PSRAM_STACK, GUARD_PSRAM]),
+                    [WINDOW_ASM, KERNEL_IN_PSRAM]),
 }
 
 
 def matches(line: str, required: str) -> bool:
     return line.startswith(required) if required.endswith(":") else line == required
+
+
+def stores_fenced(elf: Path) -> bool:
+    """Whether a MEMW directly follows every store in the window of an ESP32 build."""
+    listing = subprocess.run(
+        ["xtensa-esp32-elf-objdump", "-d", f"--disassemble={WINDOW_SYMBOL}", str(elf)],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    # Instruction lines are "address:<tab>bytes<tab>mnemonic<tab>operands"
+    ops = [f[2].strip() for f in (line.split("\t") for line in listing.splitlines())
+           if len(f) > 2]
+    stores = [i for i, op in enumerate(ops) if op.startswith(("s32i", "s16i", "s8i"))]
+    unfenced = [i for i in stores if ops[i + 1:i + 2] != ["memw"]]
+    print(f"window: {len(stores)} stores, {len(unfenced)} without a MEMW")
+    return bool(stores) and not unfenced
 
 
 def main() -> int:
@@ -66,6 +79,9 @@ def main() -> int:
             cwd=HERE,
             check=True,
         )
+    if name == "esp32_psram" and not stores_fenced(build / "xtensa_window_test.elf"):
+        print(f"{name}: FAIL")
+        return 1
     subprocess.run(
         ["esptool.py", "--chip", target, "merge_bin", "--fill-flash-size", "4MB",
          "-o", "qemu_flash.bin", "@flash_args"],

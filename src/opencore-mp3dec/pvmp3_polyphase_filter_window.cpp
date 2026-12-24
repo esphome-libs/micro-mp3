@@ -80,32 +80,8 @@ Input
  * microMP3 CHANGE: on Xtensa cores with MULSH, CLAMPS and zero-overhead loops
  * (ESP32, ESP32-S3) the hand-scheduled, bit-identical
  * pvmp3_polyphase_filter_window_xtensa.S defines this function instead.
- * Under the ESP32 PSRAM cache workaround the C version below is kept as a
- * fallback, and pvmp3_polyphase_filter_window() at the end of this file
- * picks one per call (see pvmp3_polyphase_filter_window_xtensa.h).
  */
-#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
-/*
- * The same ESP-IDF version check as mp3_decoder.cpp: esp_memory_utils.h is new
- * in ESP-IDF 5.0, and Arduino-ESP32 2.x (ESP-IDF 4.4) builds every ESP32 with
- * the PSRAM cache workaround, so without it this file's missing header could
- * be the only error a parallel build shows. GCC goes on after #error, so the
- * include is skipped there.
- */
-#include "esp_idf_version.h"
-#if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR < 5
-#error "microMP3 requires ESP-IDF 5.0 or later (on Arduino, Arduino-ESP32 3.x)"
-#else
-#include "esp_memory_utils.h"
-#endif
-#define PVMP3_WINDOW_C_LINKAGE static
-#define PVMP3_WINDOW_C_NAME pvmp3_polyphase_filter_window_c
-#else
-#define PVMP3_WINDOW_C_LINKAGE
-#define PVMP3_WINDOW_C_NAME pvmp3_polyphase_filter_window
-#endif
-
-#if !defined(PVMP3_POLYPHASE_WINDOW_XTENSA) || defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
+#if !defined(PVMP3_POLYPHASE_WINDOW_XTENSA)
 
 /*----------------------------------------------------------------------------
 ; MACROS
@@ -162,9 +138,9 @@ Input
 #define WINDOW_SUM_START_0_SUM1 0x28  /* 0x20 + 8 */
 #define WINDOW_SUM_START_0_SUM2 0x24  /* 0x20 + 4 */
 
-PVMP3_WINDOW_C_LINKAGE void PVMP3_WINDOW_C_NAME(int32 *synth_buffer,
-                                                 int16 *outPcm,
-                                                 int32 numChannels)
+void pvmp3_polyphase_filter_window(int32 *synth_buffer,
+                                   int16 *outPcm,
+                                   int32 numChannels)
 {
     int32 sum1;
     int32 sum2;
@@ -286,29 +262,3 @@ PVMP3_WINDOW_C_LINKAGE void PVMP3_WINDOW_C_NAME(int32 *synth_buffer,
 }
 
 #endif  // C version
-
-#if defined(PVMP3_POLYPHASE_WINDOW_PSRAM_GUARD)
-extern "C" void pvmp3_polyphase_filter_window_xtensa(int32 *synth_buffer,
-                                                     int16 *outPcm,
-                                                     int32 numChannels);
-
-/*
- * The assembly has none of the store fences GCC adds for the ESP32 PSRAM cache
- * bug, so it runs only when every store it makes (the output samples and two
- * words of its stack frame) lands in internal RAM. Either check costs a few
- * cycles against the ~1800 the window takes.
- */
-void pvmp3_polyphase_filter_window(int32 *synth_buffer,
-                                   int16 *outPcm,
-                                   int32 numChannels)
-{
-    if (esp_ptr_external_ram(outPcm) || esp_ptr_external_ram(__builtin_frame_address(0)))
-    {
-        pvmp3_polyphase_filter_window_c(synth_buffer, outPcm, numChannels);
-    }
-    else
-    {
-        pvmp3_polyphase_filter_window_xtensa(synth_buffer, outPcm, numChannels);
-    }
-}
-#endif
