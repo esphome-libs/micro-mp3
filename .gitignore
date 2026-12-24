@@ -99,6 +99,12 @@ doc/html/
 doc/latex/
 *.pdf
 
+# Local development folders, anywhere in the tree: tools, notes and results that
+# are not part of the repository
+compare/
+local/
+scratch/
+
 # Temporary files
 *.tmp
 *.temp
