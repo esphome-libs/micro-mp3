@@ -21,7 +21,7 @@
 #include "../include/micro_mp3/mp3_decoder.h"
 
 #include "opencore-mp3dec/pvmp3_audio_type_defs.h"
-#include "opencore-mp3dec/pvmp3_crc.h"
+#include "opencore-mp3dec/pvmp3_crc.h"  // IWYU pragma: keep (calls are renamed by symbol_prefix.h)
 #include "opencore-mp3dec/pvmp3_dec_defs.h"
 #include "opencore-mp3dec/pvmp3_framedecoder.h"  // IWYU pragma: keep (calls are renamed by symbol_prefix.h)
 #include "opencore-mp3dec/pvmp3decoder_api.h"
@@ -320,7 +320,7 @@ SideInfoSummary read_side_info(const uint8_t* frame, const Mp3FrameInfo& info) {
         }
         // The rest of the 22 bits of block or table selection, and the last
         // flags: MPEG1 has preflag as well
-        bit += (window_switching ? 20 : 22) + (mpeg1 ? 3 : 2);
+        bit += static_cast<size_t>(window_switching ? 20 : 22) + (mpeg1 ? 3 : 2);
     }
     out.valid = true;
     return out;
