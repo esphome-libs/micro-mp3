@@ -350,11 +350,11 @@ Mono output of the same stereo clips takes about half the time (measured on one 
 
 | Allocation | Size | Notes |
 | ---------- | ---- | ----- |
-| Decoder state | ~20.9KB | ~14.6KB for `Mp3Decoder(1)`, always mono. PSRAM preferred by default. Free format adds 2KB |
+| Decoder state | ~20.9KB | ~14.5KB for `Mp3Decoder(1)`, always mono. PSRAM preferred by default. Free format adds 2KB |
 | Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II, 2920 with free format) |
 | PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) recommended, down to 4 bytes for stereo (see [Small Output Buffers](#small-output-buffers)) |
 
-Total internal allocation: ~22.4KB, or ~16.1KB for `Mp3Decoder(1)` (decoder state + input buffer; ~3.4KB more with free format), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
+Total internal allocation: ~22.4KB, or ~16.0KB for `Mp3Decoder(1)` (decoder state + input buffer; ~3.4KB more with free format), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
 
 ## Testing
 
