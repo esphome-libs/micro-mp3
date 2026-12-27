@@ -147,6 +147,10 @@ a caller that polls for output while its input arrives does: whole-frame and
 a time, each byte-identical to the unpolled decode fed the same chunks. Every
 decode drains the last frame's pending output with a null input.
 
+A stereo vector is also decoded to mono, which must be the mean of the stereo
+decode's channels to within rounding. Vectors that change their format are left
+out of this.
+
 With `MICRO_MP3_LAYER12=OFF` in the environment it builds without Layer I and
 II decoding (into `build-partial-l3only/`) and allows every Layer I and II
 vector to give no audio. `MICRO_MP3_FREE_FORMAT=OFF` does the same for free

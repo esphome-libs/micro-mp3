@@ -44,6 +44,7 @@ struct Options {
     const char* output_file = nullptr;
     size_t output_frames = 0;  // Output buffer size in frames; 0 = MP3_MIN_OUTPUT_BUFFER_BYTES
     size_t chunk_size = DEFAULT_CHUNK_SIZE;
+    size_t channels = 0;  // Output channel count; 0 = as in the file
 };
 
 struct DecodeStats {
@@ -57,9 +58,12 @@ struct DecodeStats {
 
 static void print_usage(const char* program_name) {
     std::cerr << "Usage: " << program_name
-              << " [--output-frames <n>] [--chunk-size <bytes>] <input.mp3> <output.wav>\n";
+              << " [--channels <n>] [--output-frames <n>] [--chunk-size <bytes>]"
+                 " <input.mp3> <output.wav>\n";
     std::cerr << "\nConverts an MP3 file to WAV format.\n";
     std::cerr << "\nOptions:\n";
+    std::cerr << "  --channels <n>         Output channels: 1 (mix to mono), 2 (stereo), or 0\n"
+                 "                         (default) for the file's own.\n";
     std::cerr << "  --output-frames <n>    Output buffer size in frames, " << MIN_OUTPUT_FRAMES
               << " to " << MAX_OUTPUT_FRAMES
               << ". A buffer smaller than an MP3 frame\n"
@@ -103,7 +107,8 @@ static bool parse_args(int argc, const char* const argv[], Options& options) {
             files[file_count++] = name;
             continue;
         }
-        if (std::strcmp(name, "--output-frames") != 0 && std::strcmp(name, "--chunk-size") != 0) {
+        if (std::strcmp(name, "--output-frames") != 0 && std::strcmp(name, "--chunk-size") != 0 &&
+            std::strcmp(name, "--channels") != 0) {
             std::cerr << "Error: unknown option " << name << "\n";
             return false;
         }
@@ -116,6 +121,12 @@ static bool parse_args(int argc, const char* const argv[], Options& options) {
             if (!parse_count(text, MIN_OUTPUT_FRAMES, MAX_OUTPUT_FRAMES, options.output_frames)) {
                 std::cerr << "Error: invalid frame count '" << text << "' (must be "
                           << MIN_OUTPUT_FRAMES << " to " << MAX_OUTPUT_FRAMES << ")\n";
+                return false;
+            }
+        } else if (std::strcmp(name, "--channels") == 0) {
+            if (!parse_count(text, 0, micro_mp3::MP3_MAX_OUTPUT_CHANNELS, options.channels)) {
+                std::cerr << "Error: invalid channel count '" << text << "' (must be 0 to "
+                          << static_cast<int>(micro_mp3::MP3_MAX_OUTPUT_CHANNELS) << ")\n";
                 return false;
             }
         } else if (!parse_count(text, 1, MAX_CHUNK_SIZE, options.chunk_size)) {
@@ -397,7 +408,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        micro_mp3::Mp3Decoder decoder;
+        micro_mp3::Mp3Decoder decoder(static_cast<uint8_t>(options.channels));
         std::unique_ptr<WavWriter> wav_writer;
         DecodeStats stats;
 

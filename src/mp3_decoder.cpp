@@ -84,7 +84,7 @@ constexpr uint8_t NO_INPUT = 0;
 // Lifecycle
 // ============================================================================
 
-Mp3Decoder::Mp3Decoder() {
+Mp3Decoder::Mp3Decoder(uint8_t channels) : requested_channels_(channels <= 2 ? channels : 0) {
     // Lazy allocation: all resources allocated on first decode() call
 }
 
@@ -176,8 +176,8 @@ Mp3Result Mp3Decoder::decode_step(const uint8_t* input, size_t input_len, uint8_
 
     // The output must hold one frame (one sample per channel); whatever part
     // of the MP3 frame does not fit stays pending for the next calls. Reject a
-    // too-small buffer before setting up the decode. output_channels_ holds the
-    // established stream format. A mid-stream change is not visible yet here;
+    // too-small buffer before setting up the decode. output_channels_ is that of
+    // the established stream format. A mid-stream change is not visible yet here;
     // detect_format_change catches it during the decode and returns
     // MP3_STREAM_INFO_CHANGED without decoding the frame, so the caller
     // reconfigures and retries. This check then re-runs against the new format
@@ -264,13 +264,15 @@ void Mp3Decoder::reset() {
     this->sample_rate_ = 0;
     this->bitrate_ = 0;
     this->output_channels_ = 0;
+    this->stream_channels_ = 0;
     this->version_ = MP3_MPEG1;
     this->layer_ = 0;
     this->end_trim_active_ = false;
     this->probe_done_ = false;
     this->stream_begun_ = false;
     this->track_frames_remaining_ = 0;
-    // equalizer_ is user configuration and is intentionally kept
+    // equalizer_ and requested_channels_ are user configuration and are
+    // intentionally kept
 }
 
 // ============================================================================
@@ -447,7 +449,7 @@ Mp3Result Mp3Decoder::run_probe(const uint8_t* input, size_t input_len, size_t& 
     // decode_buffered(), pulling the wrong byte count and missing a format
     // change.
     this->sample_rate_ = info.sample_rate;
-    this->output_channels_ = info.channels;
+    this->set_stream_channels(info.channels);
     this->bitrate_ = info.bitrate_kbps;
     this->version_ = info.version;
     this->layer_ = info.layer;
@@ -750,7 +752,7 @@ bool Mp3Decoder::record_vbr_header_frame(const uint8_t* frame, size_t frame_len)
     uint16_t enc_delay = 0;
     uint16_t enc_padding = 0;
     uint32_t frame_count = 0;
-    if (!parse_vbr_header(frame, frame_len, this->version_, this->output_channels_, enc_delay,
+    if (!parse_vbr_header(frame, frame_len, this->version_, this->stream_channels_, enc_delay,
                           enc_padding, frame_count)) {
         return false;
     }
@@ -805,11 +807,17 @@ bool Mp3Decoder::detect_format_change(const Mp3FrameInfo& info) {
     if (same_format(info, this->current_format())) {
         return false;
     }
+    // With an output channel count set, a change of the stream's channel count
+    // alone does not change the output, so the caller is not told of it
+    Mp3FrameInfo same_output = this->current_format();
+    same_output.channels = info.channels;
+    const bool hidden = this->requested_channels_ != 0 && same_format(info, same_output);
+
     // Adopt the new format so the accessors report it; the caller re-reads them
     // after MP3_STREAM_INFO_CHANGED. Bitrate is left to finalize_decode, which
     // tracks the per-frame VBR value.
     this->sample_rate_ = info.sample_rate;
-    this->output_channels_ = info.channels;
+    this->set_stream_channels(info.channels);
     this->version_ = info.version;
     this->layer_ = info.layer;
     this->free_format_.active = info.free_format;
@@ -822,8 +830,15 @@ bool Mp3Decoder::detect_format_change(const Mp3FrameInfo& info) {
     this->end_trim_active_ = false;
     this->track_frames_remaining_ = 0;
     this->total_samples_ = 0;
-    this->stream_begun_ = false;
-    return true;
+    // Not told, the caller sees a joined track (see begin_frame())
+    this->stream_begun_ = hidden;
+    return !hidden;
+}
+
+void Mp3Decoder::set_stream_channels(uint8_t channels) {
+    this->stream_channels_ = channels;
+    this->output_channels_ =
+        (this->requested_channels_ != 0) ? this->requested_channels_ : channels;
 }
 
 bool Mp3Decoder::needs_confirmation(const Mp3FrameInfo& info) const {
@@ -840,7 +855,7 @@ Mp3FrameInfo Mp3Decoder::current_format() const {
     Mp3FrameInfo info{};
     info.sample_rate = this->sample_rate_;
     info.bitrate_kbps = this->bitrate_;
-    info.channels = this->output_channels_;
+    info.channels = this->stream_channels_;
     info.version = this->version_;
     info.layer = this->layer_;
     return info;
@@ -950,11 +965,12 @@ void Mp3Decoder::setup_decode_ext(tPVMP3DecoderExternal& ext, size_t output_size
     // info; unprotected frames (no protection bit) are unaffected, so this is
     // free for the streams almost every encoder produces.
     ext.crcEnabled = 1;
+    ext.outputChannels = this->requested_channels_;
 
     // Declare the caller's output capacity in int16 samples, capped at the
     // worst-case frame: no frame needs more, and the cap keeps the size_t to
     // int32 conversion in range for an outsized buffer. OpenCore checks it
-    // holds one sample for each of the frame's channels right after
+    // holds one sample for each output channel right after
     // parsing the header, and returns OUTPUT_BUFFER_TOO_SMALL before running
     // any DSP or consuming the frame. This backstops the size check in
     // decode(). OpenCore writes no PCM itself; emit_pending() writes it with
@@ -1365,7 +1381,7 @@ void Mp3Decoder::finalize_decode(const tPVMP3DecoderExternal& ext) {
     }
 
     if (num_channels > 0) {
-        this->output_channels_ = num_channels;
+        this->set_stream_channels(num_channels);
     }
 
     if (ext.bitRate > 0) {

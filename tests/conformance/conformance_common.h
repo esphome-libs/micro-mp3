@@ -57,6 +57,7 @@ struct DecodeInfo {
     uint8_t channels = 0;
     size_t samples_per_frame = 0;  // per channel
     size_t decode_errors = 0;      // recoverable MP3_DECODE_ERROR frames skipped
+    size_t format_changes = 0;     // MP3_STREAM_INFO_CHANGED returns
 };
 
 // Decode the whole bitstream into an interleaved int16 buffer, recovering from
@@ -72,11 +73,12 @@ struct DecodeInfo {
 // reported MP3_STREAM_INFO_CHANGED (which get_pending_samples() does not count).
 // polls adds a call with no input after every call that offers input, as a
 // caller does that polls for output while its input is still arriving; it must
-// not change the output.
+// not change the output. output_channels is the decoder's output channel count
+// (0 = the stream's).
 inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_t>& pcm,
                        DecodeInfo& info, size_t output_frames = 0, size_t chunk = SIZE_MAX,
-                       bool polls = false) {
-    micro_mp3::Mp3Decoder decoder;
+                       bool polls = false, uint8_t output_channels = 0) {
+    micro_mp3::Mp3Decoder decoder(output_channels);
 
     // Allocated at exactly the size passed to decode(), so ASan traps any write
     // past it
@@ -101,10 +103,9 @@ inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_
         const size_t avail = poll ? 0 : std::min(window, remaining);
         size_t consumed = 0;
         size_t samples = 0;
-        const micro_mp3::Mp3Result result =
-            decoder.decode(avail > 0 ? ptr : nullptr, avail,
-                           reinterpret_cast<uint8_t*>(scratch.get()), scratch_bytes, consumed,
-                           samples);
+        const micro_mp3::Mp3Result result = decoder.decode(
+            avail > 0 ? ptr : nullptr, avail, reinterpret_cast<uint8_t*>(scratch.get()),
+            scratch_bytes, consumed, samples);
 
         // MP3_STREAM_INFO_READY (initial probe) and MP3_STREAM_INFO_CHANGED (a
         // mid-stream sample-rate / channel / version switch) are both reported
@@ -117,6 +118,9 @@ inline bool decode_all(const std::vector<uint8_t>& bitstream, std::vector<int16_
             result == micro_mp3::MP3_STREAM_INFO_CHANGED) {
             info.sample_rate = decoder.get_sample_rate();
             info.channels = decoder.get_channels();
+            if (result == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+                info.format_changes++;
+            }
             size_output(info.channels);
             ptr += consumed;
             remaining -= consumed;

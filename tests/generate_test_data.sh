@@ -100,6 +100,16 @@ ffmpeg -hide_banner -loglevel error -y \
 lame --quiet --preset 64 -p data/crc_tmp.wav data/noise_stereo_24000_crc.mp3
 rm -f data/crc_tmp.wav
 
+# Clicks at different times in each channel. In dual channel mode lame picks the
+# block types of each channel on its own, so many granules mix long and short
+# blocks. The other one is all mid/side stereo with a side channel.
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "aevalsrc='0.8*lt(mod(t,0.11),0.0008)+0.1*sin(2*PI*500*t)|0.3*sin(2*PI*1700*t)+0.5*lt(mod(t+0.03,0.17),0.0006)':s=44100:d=0.7" \
+    -c:a pcm_s16le data/clicks_tmp.wav
+lame --quiet -m d -b 128 data/clicks_tmp.wav data/clicks_dual_44100.mp3
+lame --quiet -m f -b 128 data/clicks_tmp.wav data/clicks_midside_44100.mp3
+rm -f data/clicks_tmp.wav
+
 # Free format (bitrate index 0, the frame length is not in the header), lame
 # --freeformat at bitrates no table holds. MPEG1 stereo at 150 kbps: 489- and
 # 490-byte frames (padding), with a free-format Info/LAME frame. MPEG2 mono at

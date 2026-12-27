@@ -39,6 +39,7 @@
 
 #include "pvmp3_crc.h"
 #include "pvmp3_decode_header.h"
+#include "pvmp3_downmix.h"
 #include "pvmp3_getbits.h"
 #include "pvmp3_poly_phase_synthesis.h"
 #include "pvmp3_tables.h"
@@ -759,7 +760,13 @@ ERROR_CODE pvmp3_decode_layer2(tPVMP3DecoderExternal *pExt,
             }
         }
 
-        for (int32 ch = 0; ch < nch; ch++)
+        if (pVars->synthChannels < nch)
+        {
+            pvmp3_downmix(pVars->perChan[0].work_buf_int32, pVars->perChan[1].work_buf_int32,
+                          used * L12_BLOCK_STEPS);
+        }
+
+        for (int32 ch = 0; ch < pVars->synthChannels; ch++)
         {
             pv_memset(&pVars->perChan[ch].work_buf_int32[used * L12_BLOCK_STEPS],
                       0,
@@ -883,7 +890,13 @@ ERROR_CODE pvmp3_decode_layer1(tPVMP3DecoderExternal *pExt,
         }
     }
 
-    for (int32 ch = 0; ch < nch; ch++)
+    if (pVars->synthChannels < nch)
+    {
+        pvmp3_downmix(pVars->perChan[0].work_buf_int32, pVars->perChan[1].work_buf_int32,
+                      SUBBANDS_NUMBER * L12_BLOCK_STEPS);
+    }
+
+    for (int32 ch = 0; ch < pVars->synthChannels; ch++)
     {
         pvmp3_poly_phase_synthesis_start(&pVars->perChan[ch], pExt->equalizerType, 12);
     }

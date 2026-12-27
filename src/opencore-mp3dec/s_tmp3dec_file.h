@@ -123,6 +123,20 @@ extern "C"
         int32           synthStep;         /* next time step of the current block */
         int32           synthBlockSteps;   /* steps per block: 18 (a Layer III granule), 12 for Layer I */
         int32           synthEqualizer;    /* e_equalization the frame was decoded with */
+        /*
+         * microMP3 ADDITION: channels run through the synthesis filterbank and
+         * channels written, which differ from num_channels, the stream's, when
+         * the caller asks for a channel count (outputChannels)
+         */
+        int32           synthChannels;
+        int32           outputChannels;
+        /*
+         * microMP3 ADDITION: whether the left channel's filterbank history and
+         * its Layer III overlap come from mono output as stereo, so that the
+         * right channel has to take them over when the stream turns stereo
+         */
+        int32           monoHistory;
+        int32           monoOverlap;
     } tmp3dec_file;
 
 

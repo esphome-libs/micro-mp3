@@ -167,6 +167,7 @@ enum class TagType : uint8_t;
  * - Free-format streams (bitrate index 0), when built with
  *   MICRO_MP3_FREE_FORMAT (Kconfig CONFIG_MICRO_MP3_FREE_FORMAT)
  * - Gapless trimming (Xing/Info/LAME encoder delay and end padding)
+ * - Output in the stream's channel count, or always mono or stereo
  * - Metadata tag skipping: ID3v2 (leading or between chained tracks),
  *   plus trailing ID3v1 "TAG" and APE "APETAGEX" tags
  *
@@ -259,8 +260,24 @@ public:
     ///
     /// The constructor always succeeds and does not allocate any resources.
     /// All allocations are deferred to the first call to decode().
-    /// The decoder reports the actual channel count from the stream (1 or 2).
-    Mp3Decoder();
+    /// The output has the stream's channel count.
+    Mp3Decoder() : Mp3Decoder(0) {}
+
+    /// @brief Construct a new MP3 Decoder with a fixed output channel count
+    ///
+    /// Always succeeds without allocating, like the default constructor.
+    ///
+    /// @param channels Output channel count. 0 = use the stream's channel count.
+    ///                 1 = mono: stereo is mixed as (left + right) / 2,
+    ///                 which takes much less time to decode than stereo output.
+    ///                 2 = stereo: mono is copied to both channels. Any other
+    ///                 value is taken as 0.
+    ///
+    /// @note With 1 or 2, a change of only the stream's channel count does not
+    ///       change the output format. It is then not reported as
+    ///       MP3_STREAM_INFO_CHANGED: the new track is handled like a joined
+    ///       track of the same format.
+    explicit Mp3Decoder(uint8_t channels);
 
     /// @brief Destroy the decoder and free its memory
     ~Mp3Decoder();
@@ -389,8 +406,8 @@ public:
 
     /// @brief Get the number of output channels
     ///
-    /// Reports the actual channel count from the MP3 stream: 1 for mono,
-    /// 2 for stereo/joint stereo/dual channel.
+    /// The channel count given to the constructor, or else the stream's: 1 for
+    /// mono, 2 for stereo/joint stereo/dual channel.
     ///
     /// @return 1 or 2 (0 if not yet decoded)
     uint8_t get_channels() const {
@@ -458,8 +475,8 @@ public:
     ///
     /// Known from MP3_STREAM_INFO_READY on, and does not count down. After
     /// MP3_STREAM_INFO_CHANGED it describes the track that starts there. A
-    /// joined track of the same format is not reported to the caller; the length
-    /// is 0 from its first frame on.
+    /// joined track of the same output format is not reported to the caller; the
+    /// length is 0 from its first frame on.
     ///
     /// @return Samples per channel, or 0 if unknown
     uint64_t get_total_samples_per_channel() const {
@@ -814,10 +831,15 @@ private:
     /// state, and returns true, letting decode() surface MP3_STREAM_INFO_CHANGED
     /// before the frame is decoded. Bitrate is excluded because it varies per
     /// frame on VBR. A header with frame_length <= 0 is ignored (returns false).
+    /// So is, for the return value only, a change that an output channel count
+    /// given to the constructor hides from the caller.
     ///
     /// @param info Parsed header of the frame about to be decoded
-    /// @return true if the format changed (stored values were updated)
+    /// @return true if the output format changed and the caller must be told
     bool detect_format_change(const Mp3FrameInfo& info);
+
+    /// @brief Store the stream's channel count and the output's that follows from it
+    void set_stream_channels(uint8_t channels);
 
     /// @brief Find a whole frame at the start of the input
     ///
@@ -970,13 +992,15 @@ private:
     bool end_trim_active_{false};          // True when a frame count armed end trimming
     Mp3Equalizer equalizer_{MP3_EQ_FLAT};  // Equalizer preset (applied per-frame during decode)
     bool initialized_{false};              // True after decoder memory is allocated and set up
-    uint8_t output_channels_{0};  // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown
-    uint8_t pending_steps_{0};    // 32-frame synthesis time steps not yet output
-    uint8_t staged_begin_{0};     // Next frame of a split step in the step buffer
-    uint8_t staged_end_{0};       // End of the kept frames in the step buffer
-    TagType pending_tag_{};       // Tag the buffered fragment may start (0 = NONE)
-    bool stream_begun_{false};    // True after the first frame since a start or format change
-    bool probe_done_{false};      // True after first frame header parsed (probe complete)
+    uint8_t output_channels_{0};     // Output channel count (1 = mono, 2 = stereo), 0 = unknown
+    uint8_t pending_steps_{0};       // 32-frame synthesis time steps not yet output
+    uint8_t staged_begin_{0};        // Next frame of a split step in the step buffer
+    uint8_t staged_end_{0};          // End of the kept frames in the step buffer
+    TagType pending_tag_{};          // Tag the buffered fragment may start (0 = NONE)
+    uint8_t requested_channels_{0};  // Output channel count asked for (0 = the stream's)
+    uint8_t stream_channels_{0};     // The stream's channel count, 0 = unknown
+    bool stream_begun_{false};       // True after the first frame since a start or format change
+    bool probe_done_{false};         // True after first frame header parsed (probe complete)
     Mp3Version version_{MP3_MPEG1};
     uint8_t layer_{0};
 };

@@ -19,6 +19,7 @@ Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from Open
 - **MPEG version support**: MPEG 1 (44.1/48/32kHz), MPEG 2 (22.05/24/16kHz), and MPEG 2.5 (11.025/12/8kHz) Layer III
 - **Optional Layer I and II**: MPEG 1 and MPEG 2 Layer I (`.mp1`) and Layer II (`.mp2`, as in DAB and DVB broadcast audio), off by default (see [Layer I and II](#layer-i-and-ii))
 - **Optional free format**: Streams whose headers carry no bitrate (bitrate index 0, as `lame --freeformat` writes), off by default (see [Free Format](#free-format))
+- **Mono or stereo output**: Outputs the stream's own channels, or always mono or always stereo. Stereo is mixed to mono before the filterbanks run, so mono output of a stereo file takes about half the time to decode at 128 kbps (see [Output Channels](#output-channels))
 - **VBR compatible**: Bitrate reported per-frame from decoded header data
 - **Probe on first frame**: Stream format (sample rate, channel count, bitrate) determined automatically from the first decoded frame before any PCM is written to the caller's buffer
 - **Built-in equalizer**: 7 preset EQ modes (flat, bass boost, rock, pop, jazz, classical, talk) applied in the frequency domain. Switchable per-frame.
@@ -88,7 +89,7 @@ mkdir build && cd build && cmake .. && make
 ./mp3_to_wav input.mp3 output.wav
 ```
 
-`--output-frames <n>` (1 to 1152) decodes into a buffer of that many frames, so a larger MP3 frame is output across several calls, and `--chunk-size <bytes>` sets how many input bytes are fed per chunk (default 4096).
+`--channels <n>` sets the output channels (1 or 2; default 0, the file's own), `--output-frames <n>` (1 to 1152) decodes into a buffer of that many frames, so a larger MP3 frame is output across several calls, and `--chunk-size <bytes>` sets how many input bytes are fed per chunk (default 4096).
 
 A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO_CHANGED` that changes the sample rate or channel count. A change of MPEG layer alone (a Layer III stream followed by a Layer II one, say) keeps the WAV format, so conversion continues. It prints a warning, keeps the audio decoded before the change in a valid WAV file, and exits with status 0; the rest of the input is not converted. A change before any audio is written (for example when the first header found was not the real stream's) instead restarts the WAV file in the new format.
 
@@ -98,24 +99,25 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 
 | Member | Description |
 | ------ | ----------- |
-| `Mp3Decoder()` | Constructor, always succeeds, no allocations |
+| `Mp3Decoder()` | Constructor, always succeeds, no allocations. Outputs the stream's channel count |
+| `Mp3Decoder(uint8_t channels)` | The same, with a fixed output channel count: 0 = as in the stream, 1 = mono, 2 = stereo; any other value is taken as 0 (see [Output Channels](#output-channels)) |
 | `~Mp3Decoder()` | Destructor, frees all resources |
 | `decode(input, input_len, output, output_size, bytes_consumed, samples_decoded)` | Decode one MP3 frame, or output the pending part of the last one; see result codes below. `output_size` must hold at least one frame (`channels * 2` bytes); `MP3_MIN_OUTPUT_BUFFER_BYTES` is recommended. `input` may be null when `input_len` is 0. See [Small Output Buffers](#small-output-buffers) |
 | `get_sample_rate()` | Sample rate in Hz (0 until first successful decode) |
-| `get_channels()` | Output channel count: 1 (mono) or 2 (stereo); 0 until first decode |
+| `get_channels()` | Output channel count: 1 (mono) or 2 (stereo), the constructor's `channels` if it set one; 0 until first decode |
 | `get_bit_depth()` | Always 16 |
 | `get_bytes_per_sample()` | Always 2 |
 | `get_bitrate()` | Bitrate in kbps (e.g., 128); may vary frame-to-frame for VBR. For [free format](#free-format), the bitrate the measured frame length gives, rounded to the nearest kbps |
 | `get_version()` | MPEG version: `MP3_MPEG1`, `MP3_MPEG2`, or `MP3_MPEG2_5` |
 | `get_layer()` | MPEG audio layer: 1, 2, or 3 (always 3 unless built with Layer I and II; 0 until first decode) |
 | `get_samples_per_frame()` | PCM samples per channel per frame (1152 for Layer II and MPEG1 Layer III, 576 for MPEG2/2.5 Layer III, 384 for Layer I; 0 until first decode) |
-| `get_total_samples_per_channel()` | Length of the track in samples per channel after gapless trimming, from its Xing/Info or VBRI header. Known from `MP3_STREAM_INFO_READY` on; 0 if the stream does not say (never an estimate), and from the first frame of a joined track of the same format on |
+| `get_total_samples_per_channel()` | Length of the track in samples per channel after gapless trimming, from its Xing/Info or VBRI header. Known from `MP3_STREAM_INFO_READY` on; 0 if the stream does not say (never an estimate), and from the first frame of a joined track of the same output format on |
 | `get_min_output_buffer_bytes()` | Always `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608), the recommended size, which takes a whole MP3 frame per call. Despite the name, not the minimum (one frame) |
 | `get_pending_samples()` | Decoded samples per channel not yet output (the unit of `samples_decoded`); nonzero only with a buffer smaller than an MP3 frame |
 | `set_equalizer(eq)` | Set equalizer preset; takes effect on next `decode()` call |
 | `get_equalizer()` | Current `Mp3Equalizer` preset |
 | `is_initialized()` | True once decoder memory has been allocated (stays true across `reset()`) |
-| `reset()` | Reset stream state for decoding a new stream; keeps allocated memory and the equalizer preset, so the next stream allocates nothing |
+| `reset()` | Reset stream state for decoding a new stream; keeps allocated memory, the equalizer preset and the output channel count, so the next stream allocates nothing |
 
 ### Result Codes (`Mp3Result`)
 
@@ -128,7 +130,7 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `MP3_ALLOCATION_FAILED` | -2 | Memory allocation failed |
 | `MP3_OUTPUT_BUFFER_TOO_SMALL` | -3 | Output buffer holds less than one frame (recoverable; enlarge it and call again, the frame and any pending output are retained). Any buffer of 4 bytes or more suffices |
 | `MP3_DECODE_ERROR` | -4 | Corrupt/invalid frame (recoverable; advance by `bytes_consumed`) |
-| `MP3_STREAM_INFO_CHANGED` | -5 | Sample rate, channels, MPEG version, or layer changed mid-stream (recoverable; no PCM). Re-read the accessors, reconfigure, and call again |
+| `MP3_STREAM_INFO_CHANGED` | -5 | Sample rate, channels, MPEG version, or layer changed mid-stream (recoverable; no PCM). Re-read the accessors, reconfigure, and call again. Not returned when only the channel count changes and the constructor set one |
 
 Use `result < 0` to check for any error. Use `result >= 0` for non-error (success or informational). `MP3_DECODE_ERROR`, `MP3_STREAM_INFO_CHANGED`, and `MP3_OUTPUT_BUFFER_TOO_SMALL` are negative but recoverable. Handle them before a generic `result < 0` bail.
 
@@ -140,6 +142,21 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 | `MP3_MAX_OUTPUT_CHANNELS` | 2 | Max output channels |
 | `MP3_MIN_OUTPUT_BUFFER_BYTES` | 4608 | Recommended output buffer size (1152 x 2ch x 2 bytes): takes a whole MP3 frame of any stream per call. Despite the name, not the minimum, which is one frame |
 | `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size; holds the largest frame (1441 bytes). 1792 when built with Layer I and II, for MPEG1 Layer II's 1729-byte frames; 2920 when built with free format, for frames of up to 2882 bytes |
+
+### Output Channels
+
+By default the output has the stream's channel count. A decoder constructed with a channel count always outputs that many, for every stream it decodes:
+
+```cpp
+micro_mp3::Mp3Decoder decoder(1);  // Always mono
+```
+
+- **1 (mono)**: stereo is mixed as (left + right) / 2, which cannot clip more than the stereo output would. The mix happens before the inverse transforms and synthesis, so only one channel goes through them, and the side channel of mid/side stereo is usually not even decoded.
+- **2 (stereo)**: mono is copied to both channels.
+
+When only the stream's channel count changes (joined files, or a radio stream that switches between mono and stereo), the output format stays the same, so `decode()` does not return `MP3_STREAM_INFO_CHANGED`. The new track is handled like a joined track of the same format.
+
+A dual channel stream (two independent programs, such as two languages) is mixed like stereo.
 
 ### Joining a Stream Partway
 
@@ -294,6 +311,17 @@ The dual-core ESP32-S3 also scales across concurrent streams, each decoder insta
 
 Each stream decodes on a single thread. Running a second stream on the other core barely raises wall-clock time (1.9s against 1.7s) while nearly doubling combined throughput, but the two cores share one PSRAM bus, so adding a third and fourth task slows every task under contention. See [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md) for per-frame timing statistics across all three bitrates, the test clip details, and instructions for running your own benchmark.
 
+Mono output of the same stereo clips takes about half the time (measured on one build each, decoder in PSRAM, core 0):
+
+| Chip | Clip | Stereo output | Mono output |
+| ---- | ---- | ------------- | ----------- |
+| ESP32-S3 | 64 kbps | 1.37s | 0.70s |
+| ESP32-S3 | 128 kbps | 1.68s | 0.91s |
+| ESP32-S3 | 320 kbps | 1.99s | 1.31s |
+| ESP32 (PSRAM) | 64 kbps | 3.8s | 1.8s |
+| ESP32 (PSRAM) | 128 kbps | 4.5s | 2.3s |
+| ESP32 (PSRAM) | 320 kbps | 5.2s | 3.3s |
+
 ## Memory Usage
 
 | Allocation | Size | Notes |
@@ -306,7 +334,7 @@ Total internal allocation: ~22.4KB (decoder state + input buffer; ~25.8KB with f
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, joined tracks of one format and wrong Xing frame counts, the track length and VBRI headers, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, joined tracks of one format and wrong Xing frame counts, the track length and VBRI headers, mono and stereo output of streams with another channel count, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests
