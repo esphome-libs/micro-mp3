@@ -33,6 +33,7 @@
 # Gapless / VBR header magics (appear after the side information of the first
 # frame). "Xing" for VBR, "Info" for CBR, "LAME" for the encoder extension.
 "Xing"
+"VBRI"
 "Info"
 "LAME"
 

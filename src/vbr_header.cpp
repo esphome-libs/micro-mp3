@@ -16,6 +16,32 @@
 
 namespace micro_mp3 {
 
+// VBRI header: at a fixed offset, whatever the MPEG version and channel count.
+// The magic, version, delay and quality (2 bytes each) and the stream's byte
+// count come before the frame count.
+static constexpr size_t VBRI_OFFSET = 4 + 32;
+static constexpr size_t VBRI_FRAME_COUNT_OFFSET = VBRI_OFFSET + 14;
+
+static uint32_t read_be32(const uint8_t* p) {
+    // NOLINTNEXTLINE(readability-magic-numbers)
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+static bool parse_vbri_header(const uint8_t* frame, size_t frame_len, uint32_t& frame_count) {
+    if (frame_len < VBRI_FRAME_COUNT_OFFSET + 4) {
+        return false;
+    }
+    const uint8_t* m = frame + VBRI_OFFSET;
+    if (m[0] != 'V' || m[1] != 'B' || m[2] != 'R' || m[3] != 'I') {
+        return false;
+    }
+    // Unlike the Xing count, this one includes the header frame
+    const uint32_t count = read_be32(frame + VBRI_FRAME_COUNT_OFFSET);
+    frame_count = (count > 0) ? count - 1 : 0;
+    return true;
+}
+
 bool parse_vbr_header(const uint8_t* frame, size_t frame_len, Mp3Version version, uint8_t channels,
                       uint16_t& encoder_delay, uint16_t& encoder_padding, uint32_t& frame_count) {
     encoder_delay = 0;
@@ -26,6 +52,10 @@ bool parse_vbr_header(const uint8_t* frame, size_t frame_len, Mp3Version version
     // NOLINTNEXTLINE(readability-magic-numbers)
     if (frame_len < 4) {
         return false;
+    }
+
+    if (parse_vbri_header(frame, frame_len, frame_count)) {
+        return true;
     }
 
     // The Xing/Info magic sits after the frame header (4 bytes) and the side
@@ -74,10 +104,7 @@ bool parse_vbr_header(const uint8_t* frame, size_t frame_len, Mp3Version version
     // This is a header (non-audio) frame. Walk past the optional Xing fields to
     // reach the LAME extension, which carries the encoder delay/padding.
     // NOLINTNEXTLINE(readability-magic-numbers)
-    const uint32_t flags = (static_cast<uint32_t>(magic[4]) << 24) |
-                           (static_cast<uint32_t>(magic[5]) << 16) |
-                           (static_cast<uint32_t>(magic[6]) << 8) |
-                           static_cast<uint32_t>(magic[7]);  // NOLINT(readability-magic-numbers)
+    const uint32_t flags = read_be32(magic + 4);
     // NOLINTNEXTLINE(readability-magic-numbers)
     size_t pos = magic_off + 8;
     // NOLINTNEXTLINE(readability-magic-numbers)
@@ -88,11 +115,7 @@ bool parse_vbr_header(const uint8_t* frame, size_t frame_len, Mp3Version version
         // width so later offsets stay correct.
         // NOLINTNEXTLINE(readability-magic-numbers)
         if (pos + 4 <= frame_len) {
-            frame_count =
-                (static_cast<uint32_t>(frame[pos]) << 24) |
-                (static_cast<uint32_t>(frame[pos + 1]) << 16) |
-                (static_cast<uint32_t>(frame[pos + 2]) << 8) |
-                static_cast<uint32_t>(frame[pos + 3]);  // NOLINT(readability-magic-numbers)
+            frame_count = read_be32(frame + pos);
         }
         pos += 4;  // NOLINT(readability-magic-numbers)
     }

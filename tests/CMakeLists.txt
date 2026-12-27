@@ -105,6 +105,8 @@ set(DECODER_TESTS
     gapless_trim
     joined_tracks
     wrong_frame_count
+    track_length
+    vbri_header
     crc_validation
     equalizer_presets
     partial_output

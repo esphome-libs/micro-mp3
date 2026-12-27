@@ -4570,6 +4570,200 @@ static bool test_wrong_frame_count() {
     return true;
 }
 
+// Decode `data` offered in pieces of `chunk` bytes, and check what
+// get_total_samples_per_channel() says on the way: 0 before the stream is known,
+// then `expected` from MP3_STREAM_INFO_READY to the end, which must also be the
+// number of samples decoded unless it is 0.
+static bool check_length(const char* name, const std::vector<uint8_t>& data, uint64_t expected) {
+    for (size_t chunk : {SIZE_MAX, static_cast<size_t>(100), static_cast<size_t>(1)}) {
+        Mp3Decoder dec;
+        std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+        size_t off = 0;
+        size_t total = 0;
+        bool ready = false;
+        while (true) {
+            size_t consumed = 0;
+            size_t samples = 0;
+            const Mp3Result r = dec.decode(data.data() + off, std::min(chunk, data.size() - off),
+                                           reinterpret_cast<uint8_t*>(buf.data()),
+                                           buf.size() * sizeof(int16_t), consumed, samples);
+            ready = ready || r == micro_mp3::MP3_STREAM_INFO_READY;
+            const uint64_t want = ready ? expected : 0;
+            if (r < 0 || dec.get_total_samples_per_channel() != want) {
+                std::printf("    %s, chunk %zu, byte %zu: result %d, length %llu, not %llu\n", name,
+                            chunk, off, static_cast<int>(r),
+                            static_cast<unsigned long long>(dec.get_total_samples_per_channel()),
+                            static_cast<unsigned long long>(want));
+                return false;
+            }
+            off += consumed;
+            total += samples;
+            if (off == data.size() && consumed == 0 && samples == 0 &&
+                r != micro_mp3::MP3_STREAM_INFO_READY) {
+                break;
+            }
+        }
+        if (!ready || (expected > 0 && total != expected)) {
+            std::printf("    %s, chunk %zu: %zu samples, not %llu\n", name, chunk, total,
+                        static_cast<unsigned long long>(expected));
+            return false;
+        }
+        dec.reset();
+        CHECK_EQ(dec.get_total_samples_per_channel(), 0);
+    }
+    return true;
+}
+
+// The track length must be known at MP3_STREAM_INFO_READY and be exactly what
+// is decoded, or 0
+static bool test_track_length() {
+    for (const Fixture& fx : FIXTURES) {
+        CHECK(check_length(fx.file, read_file(fx.file), fx.has_xing ? fx.orig_samples : 0));
+    }
+
+    const std::vector<uint8_t> xing = read_file("sine_stereo_44100.mp3");
+    const std::vector<uint8_t> plain = read_file("sine_stereo_44100_noxing.mp3");
+    const std::vector<uint8_t> mono = read_file("sine_mono_44100.mp3");
+    const uint64_t decoded = (frame_starts(xing).size() - 1) * 1152;
+    const size_t magic_pos = 4 + 32;
+    // The LAME tag follows the magic, flags, frame and byte counts, seek table
+    // and quality. Its delay and padding are 12 bits each, 21 bytes in.
+    const size_t trim_pos = magic_pos + 8 + 4 + 4 + 100 + 4 + 21;
+    CHECK(xing.size() > trim_pos + 3);
+    CHECK_EQ(xing[magic_pos + 7] & 0x0F, 0x0F);
+    const uint64_t delay = (static_cast<uint64_t>(xing[trim_pos]) << 4) | (xing[trim_pos + 1] >> 4);
+
+    // Less padding than the decoder delay: the last samples never come out
+    for (uint32_t padding : {0U, 528U, 529U, 530U}) {
+        std::vector<uint8_t> file = xing;
+        file[trim_pos + 1] = static_cast<uint8_t>((file[trim_pos + 1] & 0xF0) | (padding >> 8));
+        file[trim_pos + 2] = static_cast<uint8_t>(padding);
+        CHECK(check_length(("padding " + std::to_string(padding)).c_str(), file,
+                           decoded - delay - std::max(padding, 529U)));
+    }
+
+    // No frame count, and one that the trims use up
+    std::vector<uint8_t> file = xing;
+    file[magic_pos + 7] = 0;
+    CHECK(check_length("no count", file, 0));
+    file = xing;
+    std::fill_n(file.begin() + magic_pos + 8, 4, uint8_t{0});
+    file[magic_pos + 11] = 1;
+    CHECK(check_length("count 1", file, 0));
+
+    // A joined track of the same format is not reported, so there is no length
+    // from its first frame on
+    for (const std::vector<uint8_t>& second : {xing, plain}) {
+        const std::vector<uint8_t> joined = join_bytes({xing, second});
+        Mp3Decoder dec;
+        const DecodeOutput first = decode_stream(dec, joined.data(), xing.size());
+        CHECK(!first.errored);
+        CHECK_EQ(dec.get_total_samples_per_channel(), 88200);
+        dec.reset();
+        CHECK(!decode_stream(dec, joined.data(), joined.size()).errored);
+        CHECK_EQ(dec.get_total_samples_per_channel(), 0);
+    }
+
+    // A track of another format is: its length is there with the change
+    for (size_t chunk : {SIZE_MAX, static_cast<size_t>(100)}) {
+        for (const bool has_length : {true, false}) {
+            const std::vector<uint8_t> data =
+                has_length ? join_bytes({xing, mono}) : join_bytes({mono, plain});
+            Mp3Decoder dec;
+            std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
+            size_t off = 0;
+            size_t changes = 0;
+            size_t after = 0;
+            while (off < data.size()) {
+                size_t consumed = 0;
+                size_t samples = 0;
+                const Mp3Result r =
+                    dec.decode(data.data() + off, std::min(chunk, data.size() - off),
+                               reinterpret_cast<uint8_t*>(buf.data()), buf.size() * sizeof(int16_t),
+                               consumed, samples);
+                CHECK(r >= 0 || r == micro_mp3::MP3_STREAM_INFO_CHANGED);
+                off += consumed;
+                if (r == micro_mp3::MP3_STREAM_INFO_CHANGED) {
+                    changes++;
+                }
+                if (changes > 0) {
+                    after += samples;
+                    CHECK_EQ(dec.get_total_samples_per_channel(), has_length ? 66150 : 0);
+                }
+            }
+            CHECK_EQ(changes, 1);
+            CHECK(after > 0);
+        }
+    }
+    return true;
+}
+
+// A VBRI header must be skipped and give the length. Its count includes the
+// header frame. It has no trims to use, so it must decode like a Xing header
+// without a LAME tag.
+static bool test_vbri_header() {
+    size_t tested = 0;
+    for (const Fixture& fx : FIXTURES) {
+        const std::vector<uint8_t> source = read_file(fx.file);
+        const size_t header_len = frame_length_at(source.data(), source.size());
+        const size_t vbri_pos = 4 + 32;
+        if (!fx.has_xing || header_len < vbri_pos + 26) {
+            continue;
+        }
+        tested++;
+        const bool mpeg1 = fx.version == micro_mp3::MP3_MPEG1;
+        const size_t side_info = mpeg1 ? (fx.channels == 1 ? 17 : 32) : (fx.channels == 1 ? 9 : 17);
+        const size_t xing_pos = 4 + side_info;
+        // Read the count from the file, as VBR frames differ in length
+        const uint8_t* count_bytes = source.data() + xing_pos + 8;
+        const uint32_t frames =
+            (static_cast<uint32_t>(count_bytes[2]) << 8) | static_cast<uint32_t>(count_bytes[3]);
+        CHECK(frames > 0);
+
+        std::vector<uint8_t> xing = source;
+        std::fill_n(xing.begin() + 4, header_len - 4, uint8_t{0});
+        std::vector<uint8_t> vbri = xing;
+        auto put = [](std::vector<uint8_t>& data, size_t pos,
+                      std::initializer_list<uint8_t> bytes) {
+            std::copy(bytes.begin(), bytes.end(), data.begin() + static_cast<std::ptrdiff_t>(pos));
+        };
+        put(xing, xing_pos, {'X', 'i', 'n', 'g', 0, 0, 0, 1, 0, 0});
+        put(xing, xing_pos + 10, {count_bytes[2], count_bytes[3]});
+        // Version 1, a delay, quality, byte count (not used), frame count
+        put(vbri, vbri_pos, {'V', 'B', 'R', 'I', 0, 1, 0x08, 0xD1, 0, 75, 0, 1, 2, 3, 0, 0});
+        put(vbri, vbri_pos + 16,
+            {static_cast<uint8_t>((frames + 1) >> 8), static_cast<uint8_t>(frames + 1)});
+
+        DecodeOutput xing_out;
+        DecodeOutput vbri_out;
+        CHECK(decode_joined(fx.file, xing, xing_out));
+        CHECK(decode_joined(fx.file, vbri, vbri_out));
+        CHECK(outputs_equal(xing_out, vbri_out));
+        const uint64_t expected = (static_cast<uint64_t>(frames) * (mpeg1 ? 1152 : 576)) - 529;
+        CHECK(check_length(fx.file, vbri, expected));
+
+        // Joined: the header is not played there either. The start trim is only
+        // the decoder delay, so the first track's end overlaps the next samples.
+        DecodeOutput joined;
+        CHECK(decode_joined(fx.file, join_bytes({vbri, vbri}), joined));
+        CHECK(is_joined(fx.file, joined.pcm, vbri_out.pcm, vbri_out.pcm,
+                        static_cast<size_t>(fx.channels) * 576));
+
+        // A count that leaves the header frame out cuts no audio
+        put(vbri, vbri_pos + 16, {static_cast<uint8_t>(frames >> 8), static_cast<uint8_t>(frames)});
+        CHECK(decode_joined(fx.file, vbri, joined));
+        CHECK(joined.pcm == vbri_out.pcm);
+
+        // No count: still skipped, but no length
+        put(vbri, vbri_pos + 16, {0, 0});
+        CHECK(check_length(fx.file, vbri, 0));
+        CHECK(decode_joined(fx.file, vbri, joined));
+        CHECK(joined.pcm == vbri_out.pcm);
+    }
+    CHECK(tested >= 4);
+    return true;
+}
+
 struct TestCase {
     const char* name;
     bool (*fn)();
@@ -4600,6 +4794,8 @@ static const TestCase TESTS[] = {
     {"gapless_trim", test_gapless_trim},
     {"joined_tracks", test_joined_tracks},
     {"wrong_frame_count", test_wrong_frame_count},
+    {"track_length", test_track_length},
+    {"vbri_header", test_vbri_header},
     {"crc_validation", test_crc_validation},
     {"equalizer_presets", test_equalizer_presets},
     {"partial_output", test_partial_output},

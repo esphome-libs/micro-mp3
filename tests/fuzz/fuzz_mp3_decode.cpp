@@ -432,7 +432,7 @@ std::vector<uint8_t> build_random_blob(uint32_t seed, size_t len) {
         buf[i] = 0xFF;
         buf[i + 1] = sync1[(i / 64) % (sizeof(sync1))];
     }
-    // Drop a few "ID3", "Xing"/"Info", and "LAME" markers at fixed offsets.
+    // Drop a few "ID3", "Xing"/"Info", "LAME" and "VBRI" markers at fixed offsets.
     auto stamp = [&](size_t at, const char* tag) {
         for (size_t k = 0; tag[k] && at + k < buf.size(); k++) {
             buf[at + k] = static_cast<uint8_t>(tag[k]);
@@ -449,6 +449,9 @@ std::vector<uint8_t> build_random_blob(uint32_t seed, size_t len) {
     }
     if (len > 400) {
         stamp((len * 2) / 3, "LAME");
+    }
+    if (len > 100 && seed % 2 == 1) {
+        stamp(4 + 32, "VBRI");  // Where a first frame would hold it
     }
     return buf;
 }
