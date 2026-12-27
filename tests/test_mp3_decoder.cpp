@@ -116,6 +116,8 @@ static const Fixture FIXTURES[] = {
     {"sine_mono_24000_8kbps.mp3", 24000, 1, micro_mp3::MP3_MPEG2, 0, 36000, true, 3},
     {"sine_stereo_44100_vbr.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 0, 88200, true, 3},
     {"sine_stereo_44100_noxing.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 0, false, 3},
+    // Ends on an 8 kbps frame: 24 bytes, one of them after CRC and side info
+    {"noise_stereo_24000_crc.mp3", 24000, 2, micro_mp3::MP3_MPEG2, 0, 2400, true, 3},
 #ifdef MICRO_MP3_FREE_FORMAT
     // Free format (lame --freeformat): the bitrate comes from the frame length
     {"sine_stereo_44100_free.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 150, 88200, true, 3},
@@ -1223,55 +1225,46 @@ static bool test_corrupt_frame_recovery() {
     return true;
 }
 
-// An 8 kbps MPEG2 stereo frame at 24 kHz is 24 bytes, but its header (4) + CRC
-// (2) + side info (17) leave no room for getNbits()'s 4-byte prefetch, which
-// reads 2 bytes past the frame. Two such frames in a buffer of exactly their
-// size: the probe confirms the first with the second's header in place, and the
-// second, at the very end of the allocation, is decoded zero-copy by the direct
-// path, which trips ASan if the bounds guard in pvmp3_framedecoder() is ever
-// removed. Reproducer: tests/fuzz/crashes/sideinfo-overread-decode_direct.bin.
+// An 8 kbps MPEG2 stereo frame at 24 kHz is 24 bytes: header (4), CRC (2), side
+// info (17) and one byte of main data. getNbits()'s 4-byte prefetch reads 2
+// bytes past it. Such frames are valid and must decode, without that read:
+// here the last one ends the allocation and is decoded zero-copy by the direct
+// path, so ASan reports it if pvmp3_framedecoder() stops copying the frame.
+// Reproducer: tests/fuzz/crashes/sideinfo-overread-decode_direct.bin.
 static bool test_sideinfo_overread_guard() {
-    // FF F2: sync, MPEG2, Layer III, protection bit clear (CRC present).
-    // 14: bitrate_index 1 (8 kbps), samplerate_index 1 (24 kHz), no padding.
-    // 00: channel mode stereo, 17-byte side info.
-    std::vector<uint8_t> data = {0xFF, 0xF2, 0x14, 0x00};
-    data.resize(24, 0x00);  // CRC, side info, one main-data byte
-    CHECK_EQ(frame_length_at(data.data(), data.size()), 24);
+    const std::vector<uint8_t> file = read_file("noise_stereo_24000_crc.mp3");
+    const size_t tiny = 24;
+    CHECK(file.size() > tiny);
+    const size_t last = file.size() - tiny;
+    CHECK_EQ(frame_length_at(file.data() + last, tiny), tiny);
 
-    std::vector<uint8_t> two = data;
-    two.insert(two.end(), data.begin(), data.end());
-    std::unique_ptr<uint8_t[]> exact(new uint8_t[two.size()]);
-    std::memcpy(exact.get(), two.data(), two.size());
+    std::unique_ptr<uint8_t[]> exact(new uint8_t[file.size()]);
+    std::memcpy(exact.get(), file.data(), file.size());
     Mp3Decoder whole_dec;
-    const DecodeOutput whole = decode_stream(whole_dec, exact.get(), two.size());
-
-    // The header probes fine; both frames are skipped as recoverable errors.
+    const DecodeOutput whole = decode_stream(whole_dec, exact.get(), file.size());
     CHECK(!whole.errored);
-    CHECK(whole.header_ready);
-    CHECK_EQ(whole.sample_rate, 24000);
-    CHECK_EQ(whole.channels, 2);
-    CHECK_EQ(whole.decode_errors, 2);
-    CHECK(whole.pcm.empty());
+    CHECK_EQ(whole.decode_errors, 0);
+    CHECK_EQ(whole.pcm.size(), 2 * 2400);
 
-    // The same two frames fed in pieces: the first is confirmed by the second's
-    // header and decoded from the internal buffer, with those 4 bytes after it.
-    // OpenCore must still see only the frame, so the result matches.
+    // Fed in pieces, the frame is decoded from the internal buffer
     for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(20)}) {
-        Mp3Decoder chunked_dec;
-        const DecodeOutput chunked = decode_stream(chunked_dec, two.data(), two.size(), chunk);
-        CHECK(!chunked.errored);
-        CHECK_EQ(chunked.decode_errors, whole.decode_errors);
-        CHECK(chunked.pcm.empty());
+        Mp3Decoder dec;
+        const DecodeOutput chunked = decode_stream(dec, file.data(), file.size(), chunk);
+        CHECK_EQ(chunked.decode_errors, 0);
+        CHECK(outputs_equal(whole, chunked));
     }
 
-    // One frame alone has nothing after it to confirm its header, so it is
-    // reported at the end of the input and decoded from the internal buffer.
-    Mp3Decoder dec;
-    const DecodeOutput out = decode_stream(dec, data.data(), data.size());
-    CHECK(!out.errored);
-    CHECK(out.header_ready);
-    CHECK_EQ(out.decode_errors, 1);
-    CHECK(out.pcm.empty());
+    // The same frame without its CRC, and two more bytes at the end instead,
+    // leaves room for the prefetch. It must decode to the same samples.
+    std::vector<uint8_t> no_crc = file;
+    no_crc[last + 1] |= 0x01;
+    no_crc.erase(no_crc.begin() + static_cast<std::ptrdiff_t>(last) + 4,
+                 no_crc.begin() + static_cast<std::ptrdiff_t>(last) + 6);
+    no_crc.insert(no_crc.end(), 2, 0);
+    Mp3Decoder no_crc_dec;
+    const DecodeOutput plain = decode_stream(no_crc_dec, no_crc.data(), no_crc.size());
+    CHECK_EQ(plain.decode_errors, 0);
+    CHECK(plain.pcm == whole.pcm);
     return true;
 }
 
@@ -4761,6 +4754,24 @@ static bool test_vbri_header() {
         CHECK(joined.pcm == vbri_out.pcm);
     }
     CHECK(tested >= 4);
+
+    // A 48-byte frame ends inside the header's fields: it is not taken for one,
+    // and nothing past it is read
+    const std::vector<uint8_t> small_file = read_file("sine_mono_8000.mp3");
+    CHECK(small_file.size() > 4);
+    std::vector<uint8_t> frame(48, 0);
+    std::copy_n(small_file.begin(), 4, frame.begin());
+    frame[2] = 0x14;  // 8 kbps at 12 kHz
+    CHECK_EQ(frame_length_at(frame.data(), frame.size()), frame.size());
+    const char magic[] = "VBRI";
+    std::copy_n(magic, 4, frame.begin() + 36);
+    std::unique_ptr<uint8_t[]> exact(new uint8_t[2 * frame.size()]);
+    std::copy(frame.begin(), frame.end(), exact.get());
+    std::copy(frame.begin(), frame.end(), exact.get() + frame.size());
+    Mp3Decoder dec;
+    const DecodeOutput out = decode_stream(dec, exact.get(), 2 * frame.size());
+    CHECK(!out.errored);
+    CHECK_EQ(out.pcm.size(), 2 * 576);
     return true;
 }
 

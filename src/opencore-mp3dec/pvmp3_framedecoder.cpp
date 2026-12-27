@@ -174,6 +174,8 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
     pVars->inputStream.pBuffer  = pExt->pInputBuffer;
 
+    /* microMP3 ADDITION: a frame too short for getNbits()'s prefetch (see below) */
+    uint8   padded_frame[48];
 
     pVars->inputStream.usedBits  = pExt->inputBufferUsedLength << 3;
     pVars->inputStream.inputBufferCurrentLength  = pExt->inputBufferCurrentLength;
@@ -217,16 +219,16 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
      * microMP3 FIX: reject a frame whose buffer cannot hold the header, the
      * optional CRC, and the full side information before pvmp3_get_side_info
      * reads them. The completeness check further down (predicted_frame_size vs
-     * inputBufferCurrentLength) runs only AFTER the side info is parsed, and
+     * inputBufferCurrentLength) runs only AFTER the side info is parsed.
+     * Found by libFuzzer + ASan.
+     *
      * getNbits unconditionally prefetches a 4-byte word, so the last side-info
      * read can touch up to 3 bytes past the side info's final byte. On the
-     * zero-copy direct path the buffer is bounded to exactly the frame, so a
-     * degenerate sub-side-info frame (e.g. 8 kbps MPEG2 stereo at 24 kHz: a
-     * 24-byte frame whose 4 + 2 + 17 = 23 header/CRC/side-info bytes leave no
-     * slack for the prefetch) read past the caller's allocation. The 32-byte
-     * header floor used to mask this by rejecting every frame this small;
-     * lowering it to 5 (to admit valid sub-32-byte frames) exposed it.
-     * Found by libFuzzer + ASan.
+     * zero-copy direct path the buffer is bounded to exactly the frame, and a
+     * valid frame can leave less than that: with a CRC, 8 kbps MPEG2 stereo at
+     * 24 kHz has 24-byte frames with 4 + 2 + 17 = 23 bytes of header, CRC and
+     * side info (lame writes them). Such a frame is decoded from a copy with
+     * zeros after it. It is at most 4 + 2 + 32 + 2 bytes long.
      *
      * Scoped to Layer III: side info exists only for Layer III. Layers I and
      * II never reach pvmp3_get_side_info; for them the whole frame must be
@@ -239,12 +241,23 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                                 : ((info->mode == MPG_MD_MONO) ?  9 : 17);
         /* bits still to be read from the raw input: optional 16-bit CRC + side info */
         int32 region_bits = (info->error_protection ? 16 : 0) + (side_info_bytes << 3);
-        /* byte index of the last bit, widened by the getNbits 4-byte prefetch window */
-        int32 last_byte = (int32)((pVars->inputStream.usedBits + region_bits - 1) >> 3) + 3;
-        if (last_byte >= (int32)pVars->inputStream.inputBufferCurrentLength)
+        int32 last_byte = (int32)((pVars->inputStream.usedBits + region_bits - 1) >> 3);
+        int32 length = (int32)pVars->inputStream.inputBufferCurrentLength;
+        if (last_byte >= length)
         {
             pExt->outputFrameSize = 0;
             return NO_ENOUGH_MAIN_DATA_ERROR;
+        }
+        if (last_byte + 3 >= length)
+        {
+            if (length > (int32)sizeof(padded_frame) - 3)
+            {
+                pExt->outputFrameSize = 0;
+                return NO_ENOUGH_MAIN_DATA_ERROR;
+            }
+            pv_memset(padded_frame, 0, sizeof(padded_frame));
+            pv_memcpy(padded_frame, pVars->inputStream.pBuffer, length);
+            pVars->inputStream.pBuffer = padded_frame;
         }
     }
 

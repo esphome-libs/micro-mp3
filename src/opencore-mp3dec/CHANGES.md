@@ -141,19 +141,15 @@ recovery path, two fixes in `fillMainDataBuf()`, and a full state clear in
 
 1. Before `pvmp3_get_side_info()` runs, the frame is rejected (with
    `NO_ENOUGH_MAIN_DATA_ERROR`) unless the input buffer can hold the 4-byte
-   header, the optional 2-byte CRC, the full side information, and the 3-byte
-   slack of `getNbits()`'s unconditional 4-byte prefetch window. The downstream
+   header, the optional 2-byte CRC, and the full side information. The downstream
    completeness check (`predicted_frame_size` vs `inputBufferCurrentLength`)
-   runs only *after* the side info is parsed, so it cannot guard that read. The
-   32-byte header floor in `pvmp3_decode_header.cpp` used to mask this by
-   rejecting every frame too small to overrun; lowering it to 5 (to admit valid
-   sub-32-byte frames) let a degenerate sub-side-info frame through — e.g. an
-   8 kbps MPEG2 stereo frame at 24 kHz, 24 bytes, whose `4 + 2 + 17 = 23`
-   header/CRC/side-info bytes leave no room for the prefetch — and the
-   zero-copy direct path (buffer bounded to exactly the frame) read past the
-   caller's allocation. Valid small frames are unaffected: the smallest real
-   one is 24-byte 8 kbps MPEG2 *mono* (9-byte side info), which clears the
-   guard. Found by libFuzzer + ASan.
+   runs only *after* the side info is parsed, so it cannot guard that read.
+   `getNbits()` also prefetches 4 bytes whatever it needs, up to 3 bytes past
+   the side information. A valid frame can leave less than that after it: with
+   a CRC, an 8 kbps MPEG2 stereo frame at 24 kHz is 24 bytes, `4 + 2 + 17 = 23`
+   of them header, CRC and side information. On the zero-copy direct path the
+   buffer is bounded to exactly the frame, so such a frame is decoded from a
+   copy on the stack with zeros after it. Found by libFuzzer + ASan.
 2. In `fillMainDataBuf()`, the input-side read is clamped to
    `inputBufferCurrentLength - offset`. Upstream bounds-checks only against
    `BUFSIZE` (8192; 2048 in this fork, see below), which assumes the caller

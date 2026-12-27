@@ -69,6 +69,7 @@ foreach(fixture
     sine_mono_44100_free16.mp3
     sine_stereo_32000_free640.mp3
     sine_mono_44100_crc.mp3
+    noise_stereo_24000_crc.mp3
     sine_stereo_44100_l2.mp2
     sine_mono_24000_l2.mp2
     sine_stereo_44100_l2_64k.mp2)

@@ -452,8 +452,9 @@ public:
     ///
     /// The samples per channel that decode() outputs for the whole track, after
     /// gapless trimming, if no frame is lost or damaged. Comes from the frame
-    /// count in a Xing/Info or VBRI header, so it is never an estimate: it is 0
-    /// if the stream has no such count. Divide by get_sample_rate() for seconds.
+    /// count in a Xing/Info or VBRI header and is as right as that count. It is
+    /// never an estimate: it is 0 if the stream has no such count. Divide by
+    /// get_sample_rate() for seconds.
     ///
     /// Known from MP3_STREAM_INFO_READY on, and does not count down. After
     /// MP3_STREAM_INFO_CHANGED it describes the track that starts there. A
@@ -712,8 +713,8 @@ private:
     /// @brief Assign the next frame to its track, starting a new one if need be
     ///
     /// Called once for every whole frame of the current format, before it is
-    /// decoded. A Xing/Info or VBRI header frame, a frame after a tag, and a frame past
-    /// the current track's frame count start a new track: the old track's end
+    /// decoded. A Xing/Info or VBRI header frame, a frame after a tag, and a
+    /// frame past the current track's frame count start a new track: the old track's end
     /// trim and length no longer apply.
     ///
     /// @param frame     Pointer to a complete frame (header + body)
@@ -729,8 +730,9 @@ private:
     ///
     /// On a header frame, primes start_skip_remaining_ with the encoder delay
     /// plus the fixed decoder delay, and (when the frame count is present)
-    /// arms end trimming via output_samples_remaining_ and sets total_samples_. The caller is
-    /// responsible for consuming the frame's bytes and emitting no PCM.
+    /// arms end trimming via output_samples_remaining_ and sets total_samples_.
+    /// The caller is responsible for consuming the frame's bytes and emitting no
+    /// PCM.
     ///
     /// Reading the same frame again changes nothing, so the probe and a format
     /// change call it early, for the length.
@@ -948,14 +950,15 @@ private:
     uint8_t* input_buffer_{nullptr};  // Internal input buffer for accumulating MP3 data
 
     // 64-bit fields
+    uint64_t output_samples_remaining_{
+        0};                      // Per-channel output samples still allowed (gapless end)
     uint64_t total_samples_{0};  // Track length per channel after trimming (0 = unknown)
 
     // size_t fields
-    size_t expected_frame_length_{0};     // MP3 frame length from parsed header, 0 = unknown
-    size_t input_buffer_fill_{0};         // Number of valid bytes in the internal input buffer
-    size_t output_samples_remaining_{0};  // Per-channel output samples still allowed (gapless end)
-    size_t start_skip_remaining_{0};      // Leading PCM samples to drop at start (gapless)
-    size_t tag_skip_remaining_{0};  // Remaining bytes of a detected metadata tag (0 = no skip)
+    size_t expected_frame_length_{0};  // MP3 frame length from parsed header, 0 = unknown
+    size_t input_buffer_fill_{0};      // Number of valid bytes in the internal input buffer
+    size_t start_skip_remaining_{0};   // Leading PCM samples to drop at start (gapless)
+    size_t tag_skip_remaining_{0};     // Remaining bytes of a detected metadata tag (0 = no skip)
 
     // 32-bit fields
     uint32_t bitrate_{0};      // Stream bitrate (set after first successful decode)

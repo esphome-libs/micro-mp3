@@ -219,7 +219,7 @@ size_t Mp3Decoder::get_pending_samples() const {
     // Frames still inside the gapless start or end trim are never output
     frames -= std::min(frames, this->start_skip_remaining_);
     if (this->end_trim_active_) {
-        frames = std::min(frames, this->output_samples_remaining_);
+        frames = static_cast<size_t>(std::min<uint64_t>(frames, this->output_samples_remaining_));
     }
     // Plus the rest of a split step, already past both trims
     return frames + this->staged_frames();
@@ -783,8 +783,7 @@ bool Mp3Decoder::record_vbr_header_frame(const uint8_t* frame, size_t frame_len)
         const uint64_t decoded = frame_count * spf;
         const uint64_t trim = static_cast<uint64_t>(enc_delay) + enc_padding;
         if (decoded > trim) {
-            this->output_samples_remaining_ =
-                static_cast<size_t>(std::min<uint64_t>(decoded - trim, SIZE_MAX));
+            this->output_samples_remaining_ = decoded - trim;
             this->end_trim_active_ = true;
         }
         // The decoder delay pushes the last samples past the last frame. With
@@ -1466,7 +1465,7 @@ size_t Mp3Decoder::keep_frames(int16_t* pcm, size_t frames) {
     // Xing frame count, dropping the trailing encoder padding. Active only
     // when the frame count armed it.
     if (this->end_trim_active_) {
-        frames = std::min(frames, this->output_samples_remaining_);
+        frames = static_cast<size_t>(std::min<uint64_t>(frames, this->output_samples_remaining_));
         this->output_samples_remaining_ -= frames;
     }
 
