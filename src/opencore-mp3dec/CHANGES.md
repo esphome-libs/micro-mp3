@@ -326,6 +326,12 @@ boundary in lines 36..71 took the wrong branch. The expression is 36 for every
 other LSF configuration. The MPEG-1 path lives in `pvmp3_stereo_proc.cpp` and is
 unaffected (its hardcoded 36 is correct for MPEG-1's two-subband mixed blocks).
 
+In a mixed block with only short band 12 in intensity mode, the test for that case
+compares `sfbTemp` with 12, as the branch for pure short blocks does. Upstream
+compared it with `sfb`, which the search loop before it leaves at 2 or less, so
+band 12's position was not set and what was left in the scratch buffer decided how
+the band was processed.
+
 ### `pvmp3_equalizer.cpp`
 
 The non-flat (preset) branch of `pvmp3_equalizer()` advances `band += 2` instead
