@@ -175,7 +175,7 @@ By default the output has the stream's channel count. A decoder constructed with
 micro_mp3::Mp3Decoder decoder(1);  // Always mono
 ```
 
-- **1 (mono)**: stereo is mixed as (left + right) / 2, which cannot clip more than the stereo output would. The mix happens before the inverse transforms and synthesis, so only one channel goes through them, and the side channel of mid/side stereo is usually not even decoded.
+- **1 (mono)**: stereo is mixed as (left + right) / 2, which cannot clip more than the stereo output would. The mix happens before the inverse transforms and synthesis, so only one channel goes through them, and the side channel of mid/side stereo is usually not even decoded. The decoder state is about 6.4KB smaller too (see [Memory Usage](#memory-usage)).
 - **2 (stereo)**: mono is copied to both channels.
 
 When only the stream's channel count changes (joined files, or a radio stream that switches between mono and stereo), the output format stays the same, so `decode()` does not return `MP3_STREAM_INFO_CHANGED`. The new track is handled like a joined track of the same format.
@@ -350,11 +350,11 @@ Mono output of the same stereo clips takes about half the time (measured on one 
 
 | Allocation | Size | Notes |
 | ---------- | ---- | ----- |
-| Decoder state | ~20.9KB | Allocated via `pvmp3_decoderMemRequirements()`; PSRAM preferred by default. ~22.9KB with free format |
+| Decoder state | ~20.9KB | ~14.6KB for `Mp3Decoder(1)`, always mono. PSRAM preferred by default. Free format adds 2KB |
 | Internal input buffer | 1.5KB | MP3 frame accumulation (`MP3_INPUT_BUFFER_SIZE`, 1536 bytes; 1792 with Layer I and II, 2920 with free format) |
 | PCM output buffer | 4.5KB | User-provided; `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608 bytes) recommended, down to 4 bytes for stereo (see [Small Output Buffers](#small-output-buffers)) |
 
-Total internal allocation: ~22.4KB (decoder state + input buffer; ~25.8KB with free format), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
+Total internal allocation: ~22.4KB, or ~16.1KB for `Mp3Decoder(1)` (decoder state + input buffer; ~3.4KB more with free format), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
 
 ## Testing
 

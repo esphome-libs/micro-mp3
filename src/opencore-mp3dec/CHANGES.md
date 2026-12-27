@@ -588,7 +588,14 @@ has no such option.
   halved before the sum, which cannot overflow then.
 - A granule whose channels differ in block type needs both IMDCTs. Its lines are
   halved first, and the two outputs and overlaps are added up after them. The
-  right channel's overlap is cleared each time, so the left one's is the mix's.
+  right channel goes through its IMDCT two subbands at a time, with a zero overlap
+  in `Scratch_mem`, so it needs none of its own (`pvmp3_downmix_imdct()`).
+- A decoder made for mono output is allocated without the right channel's overlap
+  and synthesis history: `pvmp3_decoderMemRequirements()` takes the output channel
+  count, and `perChan` is now the last member of `tmp3dec_file`, in a union with
+  the shorter mono layout. `historyChannels` counts the channels with a history,
+  and `pvmp3_channel_lines()` gives a channel's lines in either layout.
+  `used_freq_lines` moved from `tmp3dec_chan` to a local.
 - In mid/side stereo without intensity stereo, mono is the mid channel divided by
   sqrt(2). The side channel's Huffman data is skipped (`part2_3_length` bits),
   and `global_gain` less 2 gives the factor. This needs matching block types. The

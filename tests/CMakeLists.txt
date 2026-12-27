@@ -117,6 +117,7 @@ set(DECODER_TESTS
     track_length
     vbri_header
     output_channels
+    mono_damaged_frames
     hidden_channel_change
     crc_validation
     equalizer_presets

@@ -4943,6 +4943,56 @@ static bool test_output_channels() {
     return true;
 }
 
+// A decoder with mono output has no memory for the right channel's filterbank
+// history. Frames that are muted or dropped clear the history, which must stay
+// within that memory (ASan reports it otherwise) and give the mix all the same.
+static bool test_mono_damaged_frames() {
+    struct Case {
+        const char* name = nullptr;
+        std::vector<uint8_t> data;
+        size_t errors = 0;
+    };
+    std::vector<Case> cases;
+
+    // Cut in the middle: the first frames miss their main data and are muted
+    const std::vector<uint8_t> plain = read_file("sine_stereo_44100_noxing.mp3");
+    const std::vector<size_t> starts = frame_starts(plain);
+    CHECK(starts.size() > 20);
+    cases.push_back({"missing main data",
+                     {plain.begin() + static_cast<std::ptrdiff_t>(starts[10]), plain.end()},
+                     0});
+
+    // A wrong CRC mutes the frame
+    std::vector<uint8_t> crc = read_file("noise_stereo_24000_crc.mp3");
+    const std::vector<size_t> crc_starts = frame_starts(crc);
+    CHECK(crc_starts.size() > 4);
+    crc[crc_starts[3] + 4] ^= 0xFF;
+    cases.push_back({"Layer III CRC", crc, 0});
+#ifdef MICRO_MP3_LAYER12
+    std::vector<uint8_t> l2 = make_layer2_stream(2, 20, true);
+    l2[(10 * L2_MPEG1.frame_bytes) + 4] ^= 0xFF;
+    cases.push_back({"Layer II CRC", l2, 0});
+
+    // The forbidden bit allocation 15 drops the frame
+    std::vector<uint8_t> l1 = make_layer1_stream(2, 40);
+    l1[(20 * L1_MPEG1.frame_bytes) + 4] = 0xFF;
+    cases.push_back({"Layer I allocation", l1, 1});
+#endif
+
+    for (const Case& c : cases) {
+        Mp3Decoder native;
+        Mp3Decoder mono(1);
+        const DecodeOutput two = decode_stream(native, c.data.data(), c.data.size());
+        const DecodeOutput one = decode_stream(mono, c.data.data(), c.data.size());
+        CHECK(!two.errored && !one.errored);
+        CHECK_EQ(two.decode_errors, c.errors);
+        CHECK_EQ(one.decode_errors, c.errors);
+        CHECK(c.errors > 0 || longest_quiet_run(one.pcm) >= 400);  // Really muted
+        CHECK(is_mono_mix(c.name, one.pcm, two.pcm));
+    }
+    return true;
+}
+
 // With an output channel count, a change of the stream's count alone is not
 // reported, and each track is still trimmed by its own header
 static bool test_hidden_channel_change() {
@@ -5120,6 +5170,7 @@ static const TestCase TESTS[] = {
     {"track_length", test_track_length},
     {"vbri_header", test_vbri_header},
     {"output_channels", test_output_channels},
+    {"mono_damaged_frames", test_mono_damaged_frames},
     {"hidden_channel_change", test_hidden_channel_change},
     {"crc_validation", test_crc_validation},
     {"equalizer_presets", test_equalizer_presets},

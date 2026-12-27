@@ -100,6 +100,7 @@ Input
 
 
 #include "pvmp3_framedecoder.h"
+#include <stddef.h>
 #include "pvmp3_dec_defs.h"
 #include "pvmp3_poly_phase_synthesis.h"
 #include "pvmp3_tables.h"
@@ -368,6 +369,12 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     pChVars[ LEFT] = &pVars->perChan[ LEFT];
     pChVars[RIGHT] = &pVars->perChan[RIGHT];
 
+    /* microMP3 CHANGE: with mono output, the right channel has only its lines */
+    int32 *lines[CHAN];
+    int32 used_lines[CHAN];
+    lines[ LEFT] = pvmp3_channel_lines(pVars, LEFT);
+    lines[RIGHT] = pvmp3_channel_lines(pVars, RIGHT);
+
 
 
 
@@ -510,21 +517,21 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
              *  Clear the input to these filters
              */
 
-            pv_memset((void*)pChVars[RIGHT]->work_buf_int32,
+            pv_memset((void*)lines[RIGHT],
                       0,
-                      SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[RIGHT]->work_buf_int32[0]));
+                      SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(lines[RIGHT][0]));
 
-            pv_memset((void*)pChVars[LEFT]->work_buf_int32,
+            pv_memset((void*)lines[ LEFT],
                       0,
-                      SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[LEFT]->work_buf_int32[0]));
+                      SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(lines[ LEFT][0]));
 
             /*  clear circular buffers, to avoid any glitch */
-            pv_memset((void*)&pChVars[ LEFT]->circ_buffer[576],
-                      0,
-                      480*sizeof(pChVars[ LEFT]->circ_buffer[0]));
-            pv_memset((void*)&pChVars[RIGHT]->circ_buffer[576],
-                      0,
-                      480*sizeof(pChVars[RIGHT]->circ_buffer[0]));
+            for (int32 c = 0; c < pVars->historyChannels; c++)
+            {
+                pv_memset((void*)&pChVars[c]->circ_buffer[576],
+                          0,
+                          480*sizeof(pChVars[c]->circ_buffer[0]));
+            }
 
             /*
              * microMP3 FIX: also clear the IMDCT overlap-add history.
@@ -535,18 +542,16 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
              * With the overlap cleared the muted frame is silent and the
              * next frame fades in from clean state.
              */
-            pv_memset((void*)pChVars[ LEFT]->overlap,
-                      0,
-                      SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[ LEFT]->overlap[0]));
-            pv_memset((void*)pChVars[RIGHT]->overlap,
-                      0,
-                      SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[RIGHT]->overlap[0]));
+            for (int32 c = 0; c < pVars->historyChannels; c++)
+            {
+                pv_memset((void*)pChVars[c]->overlap,
+                          0,
+                          SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[c]->overlap[0]));
+                pChVars[c]->overlap_bands = 0;
+            }
 
-            pChVars[ LEFT]->overlap_bands = 0;
-            pChVars[RIGHT]->overlap_bands = 0;
-
-            pChVars[ LEFT]->used_freq_lines = 575;
-            pChVars[RIGHT]->used_freq_lines = 575;
+            used_lines[ LEFT] = 575;
+            used_lines[RIGHT] = 575;
 
         }
         else
@@ -614,17 +619,17 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                         break;
                     }
 
-                    pChVars[ch]->used_freq_lines = pvmp3_huffman_parsing(pChVars[ch]->work_buf_int32,
+                    used_lines[ch] = pvmp3_huffman_parsing(lines[ch],
                                                    &pVars->sideInfo.ch[ch].gran[gr],
                                                    pVars,
                                                    part2_start,
                                                    info);
 
 
-                    pvmp3_dequantize_sample(pChVars[ch]->work_buf_int32,
+                    pvmp3_dequantize_sample(lines[ch],
                                             &pVars->scaleFactors[ch],
                                             &pVars->sideInfo.ch[ch].gran[gr],
-                                            pChVars[ch]->used_freq_lines,
+                                            used_lines[ch],
                                             info);
 
 
@@ -635,18 +640,18 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                 if (pVars->num_channels == 2 && !mid_only)
                 {
 
-                    int32 used_freq_lines = (pChVars[ LEFT]->used_freq_lines  >
-                                             pChVars[RIGHT]->used_freq_lines) ?
-                                            pChVars[ LEFT]->used_freq_lines  :
-                                            pChVars[RIGHT]->used_freq_lines;
+                    int32 used_freq_lines = (used_lines[ LEFT]  >
+                                             used_lines[RIGHT]) ?
+                                            used_lines[ LEFT]  :
+                                            used_lines[RIGHT];
 
-                    pChVars[ LEFT]->used_freq_lines = used_freq_lines;
-                    pChVars[RIGHT]->used_freq_lines = used_freq_lines;
+                    used_lines[ LEFT] = used_freq_lines;
+                    used_lines[RIGHT] = used_freq_lines;
 
                     if (info->version_x == MPEG_1)
                     {
-                        pvmp3_stereo_proc(pChVars[ LEFT]->work_buf_int32,
-                                          pChVars[RIGHT]->work_buf_int32,
+                        pvmp3_stereo_proc(lines[ LEFT],
+                                          lines[RIGHT],
                                           &pVars->scaleFactors[RIGHT],
                                           &pVars->sideInfo.ch[LEFT].gran[gr],
                                           used_freq_lines,
@@ -655,8 +660,8 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                     else
                     {
                         int32 * tmp = pVars->Scratch_mem;
-                        pvmp3_mpeg2_stereo_proc(pChVars[ LEFT]->work_buf_int32,
-                                                pChVars[RIGHT]->work_buf_int32,
+                        pvmp3_mpeg2_stereo_proc(lines[ LEFT],
+                                                lines[RIGHT],
                                                 &pVars->scaleFactors[RIGHT],
                                                 &pVars->sideInfo.ch[ LEFT].gran[gr],
                                                 &pVars->sideInfo.ch[RIGHT].gran[gr],
@@ -667,14 +672,14 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
                     if (mix_first)
                     {
-                        pvmp3_downmix(pChVars[LEFT]->work_buf_int32,
-                                      pChVars[RIGHT]->work_buf_int32,
+                        pvmp3_downmix(lines[ LEFT],
+                                      lines[RIGHT],
                                       used_freq_lines);
                     }
                     else if (downmix)
                     {
-                        pvmp3_downmix_halve(pChVars[ LEFT]->work_buf_int32, used_freq_lines);
-                        pvmp3_downmix_halve(pChVars[RIGHT]->work_buf_int32, used_freq_lines);
+                        pvmp3_downmix_halve(lines[ LEFT], used_freq_lines);
+                        pvmp3_downmix_halve(lines[RIGHT], used_freq_lines);
                     }
                 }
 
@@ -683,15 +688,15 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
             for (ch = 0; ch < transformChannels; ch++)
             {
 
-                pvmp3_reorder(pChVars[ch]->work_buf_int32,
+                pvmp3_reorder(lines[ch],
                               &pVars->sideInfo.ch[ch].gran[gr],
-                              &pChVars[ ch]->used_freq_lines,
+                              &used_lines[ch],
                               info,
                               pVars->Scratch_mem);
 
-                pvmp3_alias_reduction(pChVars[ch]->work_buf_int32,
+                pvmp3_alias_reduction(lines[ch],
                                       &pVars->sideInfo.ch[ch].gran[gr],
-                                      &pChVars[ ch]->used_freq_lines,
+                                      &used_lines[ch],
                                       info);
 
 
@@ -716,21 +721,29 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                     }
                 }
 
-                pvmp3_imdct_synth(pChVars[ch]->work_buf_int32,
-                                  pChVars[ch]->overlap,
-                                  &pChVars[ch]->overlap_bands,
-                                  pVars->sideInfo.ch[ch].gran[gr].block_type,
-                                  mixedBlocksLongBlocks,
-                                  pChVars[ ch]->used_freq_lines,
-                                  pVars->Scratch_mem);
-
-                if (transformChannels > pVars->synthChannels)
+                if (downmix && ch == RIGHT)
                 {
-                    if (ch == LEFT)
+                    pvmp3_downmix_imdct(pChVars[LEFT],
+                                        lines[RIGHT],
+                                        pVars->sideInfo.ch[RIGHT].gran[gr].block_type,
+                                        mixedBlocksLongBlocks,
+                                        used_lines[RIGHT],
+                                        pVars->Scratch_mem);
+                }
+                else
+                {
+                    pvmp3_imdct_synth(lines[ch],
+                                      pChVars[ch]->overlap,
+                                      &pChVars[ch]->overlap_bands,
+                                      pVars->sideInfo.ch[ch].gran[gr].block_type,
+                                      mixedBlocksLongBlocks,
+                                      used_lines[ch],
+                                      pVars->Scratch_mem);
+
+                    if (transformChannels > pVars->synthChannels)
                     {
                         continue;   /* the right channel is still to be added */
                     }
-                    pvmp3_downmix_add_transformed(pChVars[LEFT], pChVars[RIGHT]);
                 }
 
                 /*
@@ -1042,12 +1055,19 @@ uint8 * ptr = pVars->inputStream.pBuffer + offset;
 ; FUNCTION CODE
 ----------------------------------------------------------------------------*/
 
-uint32 pvmp3_decoderMemRequirements(void)
+/*
+ * microMP3 CHANGE: takes the output channel count the decoder is made for
+ * (outputChannels in tPVMP3DecoderExternal). Mono output keeps no history for the
+ * right channel, whose spectrum is mixed into the left one's, so the state ends
+ * before it.
+ */
+uint32 pvmp3_decoderMemRequirements(int32 outputChannels)
 {
-    uint32 size;
-
-    size = (uint32) sizeof(tmp3dec_file);
-    return (size);
+    if (outputChannels == 1)
+    {
+        return (uint32)(offsetof(tmp3dec_file, mono) + sizeof(((tmp3dec_file *)0)->mono));
+    }
+    return (uint32) sizeof(tmp3dec_file);
 }
 
 
@@ -1072,7 +1092,8 @@ void pvmp3_InitDecoder(tPVMP3DecoderExternal *pExt,
      *  mainDataStream.offset and mainDataBuffer, which upstream cleared one
      *  by one.
      */
-    pv_memset(pVars, 0, sizeof(*pVars));
+    pv_memset(pVars, 0, pvmp3_decoderMemRequirements(pExt->outputChannels));
+    pVars->historyChannels = (pExt->outputChannels == 1) ? 1 : CHAN;
 
     pExt->totalNumberOfBitsUsed = 0;
     pExt->inputBufferCurrentLength = 0;
@@ -1123,37 +1144,20 @@ void pvmp3_resetDecoder(void  *pMem)
     pVars->synthEqualizer = flat;
 
 
-    pChVars[ LEFT]->used_freq_lines = 575;
-    pChVars[RIGHT]->used_freq_lines = 575;
-
-
     /*
      *  Initialize polysynthesis circular buffer mechanism
      */
 
-    pv_memset((void*)&pChVars[ LEFT]->circ_buffer[576],
-              0,
-              480*sizeof(pChVars[ LEFT]->circ_buffer[0]));
-    pv_memset((void*)&pChVars[RIGHT]->circ_buffer[576],
-              0,
-              480*sizeof(pChVars[RIGHT]->circ_buffer[0]));
-
-
-    pv_memset((void*)pChVars[ LEFT]->overlap,
-              0,
-              SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[ LEFT]->overlap[0]));
-
-
-    pv_memset((void*)pChVars[ RIGHT]->overlap,
-              0,
-              SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[ RIGHT]->overlap[0]));
-
-    pChVars[ LEFT]->overlap_bands = 0;
-    pChVars[RIGHT]->overlap_bands = 0;
-
-
-
-
+    for (int32 ch = 0; ch < pVars->historyChannels; ch++)
+    {
+        pv_memset((void*)&pChVars[ch]->circ_buffer[576],
+                  0,
+                  480*sizeof(pChVars[ch]->circ_buffer[0]));
+        pv_memset((void*)pChVars[ch]->overlap,
+                  0,
+                  SUBBANDS_NUMBER*FILTERBANK_BANDS*sizeof(pChVars[ch]->overlap[0]));
+        pChVars[ch]->overlap_bands = 0;
+    }
 
     /*
      *  Clear all the structures

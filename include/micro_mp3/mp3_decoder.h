@@ -271,7 +271,8 @@ public:
     ///
     /// @param channels Output channel count. 0 = use the stream's channel count.
     ///                 1 = mono: stereo is mixed as (left + right) / 2,
-    ///                 which takes much less time to decode than stereo output.
+    ///                 which takes much less time to decode than stereo output,
+    ///                 and about 6.4 KB less memory.
     ///                 2 = stereo: mono is copied to both channels. Any other
     ///                 value is taken as 0.
     ///
