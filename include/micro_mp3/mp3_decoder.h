@@ -260,9 +260,15 @@ public:
     ///
     /// The constructor always succeeds and does not allocate any resources.
     /// All allocations are deferred to the first call to decode().
+    /// The output has the stream's channel count.
+    Mp3Decoder() : Mp3Decoder(0) {}
+
+    /// @brief Construct a new MP3 Decoder with a fixed output channel count
     ///
-    /// @param channels Output channel count. 0 = use the stream's channel count
-    ///                 (default). 1 = mono: stereo is mixed as (left + right) / 2,
+    /// Always succeeds without allocating, like the default constructor.
+    ///
+    /// @param channels Output channel count. 0 = use the stream's channel count.
+    ///                 1 = mono: stereo is mixed as (left + right) / 2,
     ///                 which takes much less time to decode than stereo output.
     ///                 2 = stereo: mono is copied to both channels. Any other
     ///                 value is taken as 0.
@@ -271,7 +277,7 @@ public:
     ///       change the output format. It is then not reported as
     ///       MP3_STREAM_INFO_CHANGED: the new track is handled like a joined
     ///       track of the same format.
-    explicit Mp3Decoder(uint8_t channels = 0);
+    explicit Mp3Decoder(uint8_t channels);
 
     /// @brief Destroy the decoder and free its memory
     ~Mp3Decoder();
@@ -469,8 +475,8 @@ public:
     ///
     /// Known from MP3_STREAM_INFO_READY on, and does not count down. After
     /// MP3_STREAM_INFO_CHANGED it describes the track that starts there. A
-    /// joined track of the same format is not reported to the caller; the length
-    /// is 0 from its first frame on.
+    /// joined track of the same output format is not reported to the caller; the
+    /// length is 0 from its first frame on.
     ///
     /// @return Samples per channel, or 0 if unknown
     uint64_t get_total_samples_per_channel() const {

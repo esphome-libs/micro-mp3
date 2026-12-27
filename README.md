@@ -99,7 +99,8 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 
 | Member | Description |
 | ------ | ----------- |
-| `Mp3Decoder(uint8_t channels = 0)` | Constructor, always succeeds, no allocations. `channels`: 0 = as in the stream, 1 = mono, 2 = stereo; any other value is taken as 0 (see [Output Channels](#output-channels)) |
+| `Mp3Decoder()` | Constructor, always succeeds, no allocations. Outputs the stream's channel count |
+| `Mp3Decoder(uint8_t channels)` | The same, with a fixed output channel count: 0 = as in the stream, 1 = mono, 2 = stereo; any other value is taken as 0 (see [Output Channels](#output-channels)) |
 | `~Mp3Decoder()` | Destructor, frees all resources |
 | `decode(input, input_len, output, output_size, bytes_consumed, samples_decoded)` | Decode one MP3 frame, or output the pending part of the last one; see result codes below. `output_size` must hold at least one frame (`channels * 2` bytes); `MP3_MIN_OUTPUT_BUFFER_BYTES` is recommended. `input` may be null when `input_len` is 0. See [Small Output Buffers](#small-output-buffers) |
 | `get_sample_rate()` | Sample rate in Hz (0 until first successful decode) |
@@ -110,7 +111,7 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `get_version()` | MPEG version: `MP3_MPEG1`, `MP3_MPEG2`, or `MP3_MPEG2_5` |
 | `get_layer()` | MPEG audio layer: 1, 2, or 3 (always 3 unless built with Layer I and II; 0 until first decode) |
 | `get_samples_per_frame()` | PCM samples per channel per frame (1152 for Layer II and MPEG1 Layer III, 576 for MPEG2/2.5 Layer III, 384 for Layer I; 0 until first decode) |
-| `get_total_samples_per_channel()` | Length of the track in samples per channel after gapless trimming, from its Xing/Info or VBRI header. Known from `MP3_STREAM_INFO_READY` on; 0 if the stream does not say (never an estimate), and from the first frame of a joined track of the same format on |
+| `get_total_samples_per_channel()` | Length of the track in samples per channel after gapless trimming, from its Xing/Info or VBRI header. Known from `MP3_STREAM_INFO_READY` on; 0 if the stream does not say (never an estimate), and from the first frame of a joined track of the same output format on |
 | `get_min_output_buffer_bytes()` | Always `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608), the recommended size, which takes a whole MP3 frame per call. Despite the name, not the minimum (one frame) |
 | `get_pending_samples()` | Decoded samples per channel not yet output (the unit of `samples_decoded`); nonzero only with a buffer smaller than an MP3 frame |
 | `set_equalizer(eq)` | Set equalizer preset; takes effect on next `decode()` call |
@@ -129,7 +130,7 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `MP3_ALLOCATION_FAILED` | -2 | Memory allocation failed |
 | `MP3_OUTPUT_BUFFER_TOO_SMALL` | -3 | Output buffer holds less than one frame (recoverable; enlarge it and call again, the frame and any pending output are retained). Any buffer of 4 bytes or more suffices |
 | `MP3_DECODE_ERROR` | -4 | Corrupt/invalid frame (recoverable; advance by `bytes_consumed`) |
-| `MP3_STREAM_INFO_CHANGED` | -5 | Sample rate, channels, MPEG version, or layer changed mid-stream (recoverable; no PCM). Re-read the accessors, reconfigure, and call again |
+| `MP3_STREAM_INFO_CHANGED` | -5 | Sample rate, channels, MPEG version, or layer changed mid-stream (recoverable; no PCM). Re-read the accessors, reconfigure, and call again. Not returned when only the channel count changes and the constructor set one |
 
 Use `result < 0` to check for any error. Use `result >= 0` for non-error (success or informational). `MP3_DECODE_ERROR`, `MP3_STREAM_INFO_CHANGED`, and `MP3_OUTPUT_BUFFER_TOO_SMALL` are negative but recoverable. Handle them before a generic `result < 0` bail.
 
@@ -150,7 +151,7 @@ By default the output has the stream's channel count. A decoder constructed with
 micro_mp3::Mp3Decoder decoder(1);  // Always mono
 ```
 
-- **1 (mono)**: stereo is mixed as (left + right) / 2, which cannot clip more than the stereo output would. The mix happens before the inverse transforms and synthesis, so only one channel goes through them, and the side channel of mid/side stereo is not decoded at all.
+- **1 (mono)**: stereo is mixed as (left + right) / 2, which cannot clip more than the stereo output would. The mix happens before the inverse transforms and synthesis, so only one channel goes through them, and the side channel of mid/side stereo is usually not even decoded.
 - **2 (stereo)**: mono is copied to both channels.
 
 When only the stream's channel count changes (joined files, or a radio stream that switches between mono and stereo), the output format stays the same, so `decode()` does not return `MP3_STREAM_INFO_CHANGED`. The new track is handled like a joined track of the same format.

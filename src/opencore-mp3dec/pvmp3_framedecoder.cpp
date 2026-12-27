@@ -559,15 +559,16 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
              * microMP3 ADDITION: mixing to mono. Channels with the same
              * transforms are mixed before them, others after the IMDCT. Mid/side
              * stereo without intensity needs no mixing at all: mono is the mid
-             * channel / sqrt(2), so the side channel is not even decoded. The
-             * factor is two steps of global_gain (2^(1/4) each).
+             * channel / sqrt(2), so the side channel's lines are not even
+             * decoded. The factor is two steps of global_gain (2^(1/4) each).
+             * Its scalefactors are still read: a later granule that needs the
+             * side channel may take them over.
              */
             bool mix_first = downmix &&
                              pvmp3_same_transform(&pVars->sideInfo.ch[ LEFT].gran[gr],
                                                   &pVars->sideInfo.ch[RIGHT].gran[gr]);
             bool mid_only  = mix_first && info->mode == MPG_MD_JOINT_STEREO &&
                              (info->mode_ext & 0x3) == 0x2;
-            int32 decodeChannels    = mid_only  ? 1 : pVars->num_channels;
             int32 transformChannels = mix_first ? 1 : pVars->num_channels;
 
             if (errorCode != NO_ENOUGH_MAIN_DATA_ERROR)
@@ -577,7 +578,7 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                     pVars->sideInfo.ch[LEFT].gran[gr].global_gain -= 2;
                 }
 
-                for (ch = 0; ch < decodeChannels; ch++)
+                for (ch = 0; ch < pVars->num_channels; ch++)
                 {
                     int32 part2_start = pVars->mainDataStream.usedBits;
 
@@ -602,6 +603,13 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                                                       &pVars->mainDataStream);
                     }
 
+                    if (mid_only && ch == RIGHT)
+                    {
+                        pVars->mainDataStream.usedBits =
+                            part2_start + pVars->sideInfo.ch[RIGHT].gran[gr].part2_3_length;
+                        break;
+                    }
+
                     pChVars[ch]->used_freq_lines = pvmp3_huffman_parsing(pChVars[ch]->work_buf_int32,
                                                    &pVars->sideInfo.ch[ch].gran[gr],
                                                    pVars,
@@ -620,13 +628,7 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
                 }   /* for (ch=0; ch<stereo; ch++)  */
 
-                if (mid_only)
-                {
-                    pVars->mainDataStream.usedBits +=
-                        pVars->sideInfo.ch[RIGHT].gran[gr].part2_3_length;
-                }
-
-                if (decodeChannels == 2)
+                if (pVars->num_channels == 2 && !mid_only)
                 {
 
                     int32 used_freq_lines = (pChVars[ LEFT]->used_freq_lines  >

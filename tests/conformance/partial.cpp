@@ -29,7 +29,7 @@
  *
  * A stereo stream is also decoded to mono, which must be the mean of the stereo
  * decode's channels to within rounding (frames at full scale, which may have
- * clipped, are not compared). The vectors hold every kind of joint stereo.
+ * clipped, are not compared), unless the stream changes its format.
  *
  * Prints one line ending in a status:
  *   PASS      every small-buffer decode, and mono, matched its reference

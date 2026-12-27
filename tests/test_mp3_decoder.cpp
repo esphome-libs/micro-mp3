@@ -4866,6 +4866,20 @@ static bool test_output_channels() {
         }
     }
 
+    // The same file with its headers changed to mid/side stereo: its channels'
+    // block types may match in a frame's first granule only, where the side
+    // channel's scalefactors must still be read for the second one to share
+    std::vector<uint8_t> midside = read_file("clicks_dual_44100.mp3");
+    for (size_t start : frame_starts(midside)) {
+        midside[start + 3] = static_cast<uint8_t>((midside[start + 3] & 0x0F) | 0x60);
+    }
+    Mp3Decoder midside_two;
+    Mp3Decoder midside_one(1);
+    const DecodeOutput sides = decode_stream(midside_two, midside.data(), midside.size());
+    const DecodeOutput mid = decode_stream(midside_one, midside.data(), midside.size());
+    CHECK_EQ(mid.decode_errors, sides.decode_errors);
+    CHECK(is_mono_mix("dual channel as mid/side", mid.pcm, sides.pcm));
+
     // Block types no encoder at hand writes: the granules' window switching bits
     // rewritten in one channel. What they decode to is noise, but the filterbanks
     // are linear, so mono still is the mix.

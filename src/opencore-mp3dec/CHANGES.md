@@ -591,7 +591,9 @@ has no such option.
   right channel's overlap is cleared each time, so the left one's is the mix's.
 - In mid/side stereo without intensity stereo, mono is the mid channel divided by
   sqrt(2). The side channel's Huffman data is skipped (`part2_3_length` bits),
-  and `global_gain` less 2 gives the factor.
+  and `global_gain` less 2 gives the factor. This needs matching block types. The
+  side channel's scalefactors are still read, as a later granule that needs that
+  channel may take them over (scfsi).
 - Layers I and II are mixed in the subband domain (`pvmp3_layer12.cpp`).
 - **Mono to stereo** is a copy of the synthesized samples in
   `pvmp3_synthesize()`. When the stream turns from mono to stereo, the right
