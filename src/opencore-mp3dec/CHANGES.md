@@ -148,8 +148,9 @@ recovery path, two fixes in `fillMainDataBuf()`, and a full state clear in
    the side information. A valid frame can leave less than that after it: with
    a CRC, an 8 kbps MPEG2 stereo frame at 24 kHz is 24 bytes, `4 + 2 + 17 = 23`
    of them header, CRC and side information. On the zero-copy direct path the
-   buffer is bounded to exactly the frame, so such a frame is decoded from a
-   copy on the stack with zeros after it. Found by libFuzzer + ASan.
+   buffer is bounded to exactly the frame, so the side information of frames
+   that short is read from a copy on the stack with zeros after it. Found by
+   libFuzzer + ASan.
 2. In `fillMainDataBuf()`, the input-side read is clamped to
    `inputBufferCurrentLength - offset`. Upstream bounds-checks only against
    `BUFSIZE` (8192; 2048 in this fork, see below), which assumes the caller

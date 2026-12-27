@@ -137,6 +137,12 @@ Input
 ; Function Prototype declaration
 ----------------------------------------------------------------------------*/
 
+/*
+ * microMP3 ADDITION: up to this length, a frame's side information is read from
+ * a zero-padded copy. Covers every frame with less than 3 bytes after it.
+ */
+static const int32 SHORT_FRAME_BYTES = 40;
+
 /*----------------------------------------------------------------------------
 ; LOCAL STORE/BUFFER/POINTER DEFINITIONS
 ; Variable declaration - defined here and used outside this module
@@ -174,8 +180,6 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
     pVars->inputStream.pBuffer  = pExt->pInputBuffer;
 
-    /* microMP3 ADDITION: a frame too short for getNbits()'s prefetch (see below) */
-    uint8   padded_frame[48];
 
     pVars->inputStream.usedBits  = pExt->inputBufferUsedLength << 3;
     pVars->inputStream.inputBufferCurrentLength  = pExt->inputBufferCurrentLength;
@@ -227,8 +231,9 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
      * zero-copy direct path the buffer is bounded to exactly the frame, and a
      * valid frame can leave less than that: with a CRC, 8 kbps MPEG2 stereo at
      * 24 kHz has 24-byte frames with 4 + 2 + 17 = 23 bytes of header, CRC and
-     * side info (lame writes them). Such a frame is decoded from a copy with
-     * zeros after it. It is at most 4 + 2 + 32 + 2 bytes long.
+     * side info (lame writes them). A frame that short (at most
+     * 4 + 2 + 32 + 2 bytes) needs no slack here: its side info is read from a
+     * copy with zeros after it (see below).
      *
      * Scoped to Layer III: side info exists only for Layer III. Layers I and
      * II never reach pvmp3_get_side_info; for them the whole frame must be
@@ -243,21 +248,11 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
         int32 region_bits = (info->error_protection ? 16 : 0) + (side_info_bytes << 3);
         int32 last_byte = (int32)((pVars->inputStream.usedBits + region_bits - 1) >> 3);
         int32 length = (int32)pVars->inputStream.inputBufferCurrentLength;
-        if (last_byte >= length)
+        int32 slack = (length <= SHORT_FRAME_BYTES) ? 0 : 3;
+        if (last_byte + slack >= length)
         {
             pExt->outputFrameSize = 0;
             return NO_ENOUGH_MAIN_DATA_ERROR;
-        }
-        if (last_byte + 3 >= length)
-        {
-            if (length > (int32)sizeof(padded_frame) - 3)
-            {
-                pExt->outputFrameSize = 0;
-                return NO_ENOUGH_MAIN_DATA_ERROR;
-            }
-            pv_memset(padded_frame, 0, sizeof(padded_frame));
-            pv_memcpy(padded_frame, pVars->inputStream.pBuffer, length);
-            pVars->inputStream.pBuffer = padded_frame;
         }
     }
 
@@ -381,10 +376,27 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
          * during the decoded of the associated frame
          */
 
-        errorCode = pvmp3_get_side_info(&pVars->inputStream,
-                                        &pVars->sideInfo,
-                                        info,
-                                        &computed_crc);
+        if (pVars->inputStream.inputBufferCurrentLength <= SHORT_FRAME_BYTES)
+        {
+            /* microMP3 ADDITION: leave room for getNbits()'s prefetch (see above) */
+            uint8 padded_frame[SHORT_FRAME_BYTES + 3] = {0};
+            pv_memcpy(padded_frame, pVars->inputStream.pBuffer,
+                      pVars->inputStream.inputBufferCurrentLength);
+            tmp3Bits padded_stream = pVars->inputStream;
+            padded_stream.pBuffer = padded_frame;
+            errorCode = pvmp3_get_side_info(&padded_stream,
+                                            &pVars->sideInfo,
+                                            info,
+                                            &computed_crc);
+            pVars->inputStream.usedBits = padded_stream.usedBits;
+        }
+        else
+        {
+            errorCode = pvmp3_get_side_info(&pVars->inputStream,
+                                            &pVars->sideInfo,
+                                            info,
+                                            &computed_crc);
+        }
 
         if (errorCode != NO_DECODING_ERROR)
         {

@@ -1229,7 +1229,7 @@ static bool test_corrupt_frame_recovery() {
 // info (17) and one byte of main data. getNbits()'s 4-byte prefetch reads 2
 // bytes past it. Such frames are valid and must decode, without that read:
 // here the last one ends the allocation and is decoded zero-copy by the direct
-// path, so ASan reports it if pvmp3_framedecoder() stops copying the frame.
+// path, so ASan reports it if pvmp3_framedecoder() stops padding the frame.
 // Reproducer: tests/fuzz/crashes/sideinfo-overread-decode_direct.bin.
 static bool test_sideinfo_overread_guard() {
     const std::vector<uint8_t> file = read_file("noise_stereo_24000_crc.mp3");
