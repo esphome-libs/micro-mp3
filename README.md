@@ -157,7 +157,15 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 #if MICRO_MP3_VERSION_NUM >= MICRO_MP3_VERSION_VAL(0, 7, 0)
 ```
 
-Releases before 0.7.0 define none of these. To support them too, test `#ifdef MICRO_MP3_VERSION_NUM` first.
+Releases before 0.7.0 define none of these. To support them too, put the comparison inside an `#ifdef` of its own. Joining the two with `defined(...) &&` does not compile there, as `MICRO_MP3_VERSION_VAL` is missing too.
+
+```cpp
+#ifdef MICRO_MP3_VERSION_NUM
+#if MICRO_MP3_VERSION_NUM >= MICRO_MP3_VERSION_VAL(0, 8, 0)
+// 0.8.0 or later
+#endif
+#endif
+```
 
 ### Output Channels
 
