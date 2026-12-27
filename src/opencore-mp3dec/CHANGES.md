@@ -598,8 +598,10 @@ has no such option.
 - **Mono to stereo** is a copy of the synthesized samples in
   `pvmp3_synthesize()`. When the stream turns from mono to stereo, the right
   channel takes over the left one's filterbank history, which is what it output.
-- `tmp3dec_file` has two more fields: `synthChannels`, the channels run through
-  the synthesis filterbank, and `outputChannels`, those written.
+  `monoHistory` and `monoOverlap` say whether the synthesis history and the
+  Layer III overlap come from mono; only a frame that is output sets them.
+- `tmp3dec_file` also has `synthChannels`, the channels run through the synthesis
+  filterbank, and `outputChannels`, those written.
 
 ### Layer I and II support in existing files
 

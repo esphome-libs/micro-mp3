@@ -246,9 +246,9 @@ static DecodeOutput reference_decode(const std::string& name) {
 // MP3_STREAM_INFO_CHANGED is passed over (the tests using it keep the channel
 // count).
 static DecodeOutput decode_with_empty_polls(const std::vector<uint8_t>& data, size_t chunk,
-                                            bool polls = true) {
+                                            bool polls = true, uint8_t channels = 0) {
     DecodeOutput out;
-    Mp3Decoder dec;
+    Mp3Decoder dec(channels);
     std::vector<int16_t> buf(micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES / sizeof(int16_t));
     size_t off = 0;
     for (size_t calls = 0; calls < 64 * (data.size() + 1024); calls++) {
@@ -5010,6 +5010,60 @@ static bool test_hidden_channel_change() {
         const int right = out.pcm[joint + (2 * i) + 1] - alone[(2 * i) + 1];
         CHECK(std::abs(left - right) <= 2);
     }
+
+    // Mono frames that are rejected output nothing, so the right channel goes on
+    // from its own history, as in a decoder that reports the changes
+    const std::vector<size_t> starts = frame_starts(plain);
+    const std::vector<size_t> mono_starts = frame_starts(mono);
+    std::vector<uint8_t> bad(mono.begin() + static_cast<std::ptrdiff_t>(mono_starts[30]),
+                             mono.begin() + static_cast<std::ptrdiff_t>(mono_starts[32]));
+    for (size_t start : frame_starts(bad)) {
+        for (size_t gr = 0; gr < 2; gr++) {
+            // Mono side info: 18 bits, then 59 per granule. Window switching (the
+            // 34th) with block type 0 (the next two) is illegal.
+            for (size_t i = 0; i < 3; i++) {
+                const size_t bit = 18 + (59 * gr) + 33 + i;
+                const auto mask = static_cast<uint8_t>(0x80 >> (bit % 8));
+                uint8_t& byte = bad[start + 4 + (bit / 8)];
+                byte = static_cast<uint8_t>(i == 0 ? (byte | mask) : (byte & ~mask));
+            }
+        }
+    }
+    const auto split = plain.begin() + static_cast<std::ptrdiff_t>(starts[40]);
+    const std::vector<uint8_t> rejected =
+        join_bytes({std::vector<uint8_t>(plain.begin(), split), bad,
+                    std::vector<uint8_t>(split, plain.end())});
+    Mp3Decoder rejecting(2);
+    const DecodeOutput gap = decode_stream(rejecting, rejected.data(), rejected.size());
+    CHECK(!gap.errored);
+    CHECK_EQ(gap.decode_errors, 2);
+    CHECK(gap.pcm == decode_with_empty_polls(rejected, SIZE_MAX, false).pcm);
+
+#ifdef MICRO_MP3_LAYER12
+    // Mono Layer II does not touch the Layer III overlap, so each channel keeps
+    // its own through it. With silent frames, what follows must be the same as
+    // after stereo ones: 192 kbps at 44.1 kHz, nothing allocated.
+    auto with_silence = [&](uint8_t mode) {
+        std::vector<uint8_t> frame(626, 0);
+        frame[0] = 0xFF;
+        frame[1] = 0xFD;
+        frame[2] = 0xA0;
+        frame[3] = mode;
+        const std::vector<uint8_t> data =
+            join_bytes({std::vector<uint8_t>(plain.begin(), split), frame, frame, frame,
+                        std::vector<uint8_t>(split, plain.end())});
+        return decode_with_empty_polls(data, SIZE_MAX, false, 2);
+    };
+    const DecodeOutput after_mono = with_silence(0xC0);
+    const DecodeOutput after_stereo = with_silence(0x00);
+    CHECK(!after_mono.errored && !after_stereo.errored);
+    CHECK_EQ(after_mono.info_changed_events, 2);
+    CHECK_EQ(after_mono.decode_errors, 0);
+    CHECK_EQ(after_mono.pcm.size(), after_stereo.pcm.size());
+    const auto rest = static_cast<std::ptrdiff_t>((starts.size() - 40) * 1152 * 2);
+    CHECK(std::equal(after_mono.pcm.end() - rest, after_mono.pcm.end(),
+                     after_stereo.pcm.end() - rest));
+#endif
 
     // Without a channel count the change is reported, as ever
     const std::vector<uint8_t> joined = join_bytes({mono, stereo});

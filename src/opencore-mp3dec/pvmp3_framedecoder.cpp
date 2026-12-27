@@ -296,7 +296,6 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     }
 #endif
 
-    int32 previous_channels = pVars->num_channels;
     pVars->num_channels = (info->mode == MPG_MD_MONO) ? 1 : 2;
     pExt->num_channels = pVars->num_channels;
 
@@ -312,17 +311,22 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     }
     bool downmix = pVars->synthChannels < pVars->num_channels;
 
-    if (pExt->outputChannels == 2 && previous_channels == 1 && pVars->num_channels == 2)
+    /*
+     * The stream turned stereo without the caller being told: the right channel
+     * goes on from the mono signal it output so far
+     */
+    if (pVars->synthChannels == 2 && pVars->monoHistory)
     {
-        /*
-         * The stream turned stereo without the caller being told: the right
-         * channel goes on from the mono signal it output so far.
-         */
-        pVars->perChan[RIGHT].overlap_bands = pVars->perChan[LEFT].overlap_bands;
-        pv_memcpy(pVars->perChan[RIGHT].overlap, pVars->perChan[LEFT].overlap,
-                  sizeof(pVars->perChan[RIGHT].overlap));
         pv_memcpy(&pVars->perChan[RIGHT].circ_buffer[576], &pVars->perChan[LEFT].circ_buffer[576],
                   480*sizeof(pVars->perChan[RIGHT].circ_buffer[0]));
+        pVars->monoHistory = 0;
+    }
+    if (pVars->synthChannels == 2 && pVars->monoOverlap && info->layer_description == 3)
+    {
+        pv_memcpy(pVars->perChan[RIGHT].overlap, pVars->perChan[LEFT].overlap,
+                  sizeof(pVars->perChan[RIGHT].overlap));
+        pVars->perChan[RIGHT].overlap_bands = pVars->perChan[LEFT].overlap_bands;
+        pVars->monoOverlap = 0;
     }
 
     /*
@@ -832,6 +836,16 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
         pVars->synthStep         = 0;
         pVars->synthBlockSteps   = blockSteps;
         pVars->synthEqualizer    = pExt->equalizerType;
+
+        /* only here, as a rejected frame leaves the histories alone */
+        if (pVars->synthChannels < pVars->outputChannels)
+        {
+            pVars->monoHistory = 1;
+            if (info->layer_description == 3)
+            {
+                pVars->monoOverlap = 1;
+            }
+        }
     }
 
     return errorCode;

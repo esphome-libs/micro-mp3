@@ -130,6 +130,13 @@ extern "C"
          */
         int32           synthChannels;
         int32           outputChannels;
+        /*
+         * microMP3 ADDITION: whether the left channel's filterbank history and
+         * its Layer III overlap come from mono output as stereo, so that the
+         * right channel has to take them over when the stream turns stereo
+         */
+        int32           monoHistory;
+        int32           monoOverlap;
     } tmp3dec_file;
 
 
