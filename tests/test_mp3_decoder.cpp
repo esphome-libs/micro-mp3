@@ -5073,12 +5073,26 @@ static bool test_hidden_channel_change() {
     return true;
 }
 
+// version.h must follow the project version, and work in #if
+static bool test_version() {
+    std::printf("    version.h %s, project %s\n", MICRO_MP3_VERSION, MICRO_MP3_PROJECT_VERSION);
+    CHECK(std::strcmp(MICRO_MP3_VERSION, MICRO_MP3_PROJECT_VERSION) == 0);
+#if MICRO_MP3_VERSION_NUM < MICRO_MP3_VERSION_VAL(0, 7, 0)
+    CHECK(false);
+#endif
+    CHECK(MICRO_MP3_VERSION_VAL(0, 7, 1) > MICRO_MP3_VERSION_VAL(0, 7, 0));
+    CHECK(MICRO_MP3_VERSION_VAL(0, 10, 0) > MICRO_MP3_VERSION_VAL(0, 9, 9));
+    CHECK(MICRO_MP3_VERSION_VAL(1, 0, 0) > MICRO_MP3_VERSION_VAL(0, 255, 255));
+    return true;
+}
+
 struct TestCase {
     const char* name;
     bool (*fn)();
 };
 
 static const TestCase TESTS[] = {
+    {"version", test_version},
     {"stream_info_contract", test_stream_info_contract},
     {"chunked_invariance", test_chunked_invariance},
     {"decode_accuracy", test_decode_accuracy},
