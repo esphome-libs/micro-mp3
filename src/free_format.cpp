@@ -214,10 +214,8 @@ SideInfoSummary read_side_info(const uint8_t* frame, const Mp3FrameInfo& info) {
     // NOLINTBEGIN(readability-magic-numbers)
     SideInfoSummary out = {false, 0, 0};
     const size_t end = layer3_header_bytes(info, frame);
-    if ((frame[3] & 0x03) == 0x02) {
-        return out;
-    }
-    size_t pos = 4;  // Next byte
+    bool valid = (frame[3] & 0x03) != 0x02;  // Reserved emphasis
+    size_t pos = 4;                          // Next byte
     if ((frame[1] & 0x01) == 0) {
         // The CRC covers the last two header bytes and the side information
         const uint32_t sent = (static_cast<uint32_t>(frame[4]) << 8) | frame[5];
@@ -227,9 +225,7 @@ SideInfoSummary read_side_info(const uint8_t* frame, const Mp3FrameInfo& info) {
         for (size_t i = pos; i < end; i++) {
             calculate_crc(frame[i], 8, &crc);
         }
-        if (crc != sent) {
-            return out;
-        }
+        valid = valid && crc == sent;
     }
 
     size_t bit = pos * 8;
@@ -263,7 +259,7 @@ SideInfoSummary read_side_info(const uint8_t* frame, const Mp3FrameInfo& info) {
         // flags: MPEG1 has preflag as well
         bit += static_cast<size_t>(window_switching ? 20 : 22) + (mpeg1 ? 3 : 2);
     }
-    out.valid = true;
+    out.valid = valid;
     return out;
     // NOLINTEND(readability-magic-numbers)
 }

@@ -59,7 +59,8 @@ size_t layer3_header_bytes(const Mp3FrameInfo& info, const uint8_t* header);
 ///
 /// Junk that looks like a header seldom has valid side information: big_values
 /// above 288, a switched window with the normal block type, the reserved
-/// emphasis or a wrong CRC give it away.
+/// emphasis or a wrong CRC give it away. The last two leave the lengths readable,
+/// so they are given even then.
 ///
 /// @param frame The frame, of which at least layer3_header_bytes() are there
 /// @param info The frame's parsed header

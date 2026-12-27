@@ -267,7 +267,8 @@ void Mp3Decoder::reset() {
     this->layer_ = 0;
     this->end_trim_active_ = false;
     this->probe_done_ = false;
-    this->vbr_header_checked_ = false;
+    this->stream_begun_ = false;
+    this->track_frames_remaining_ = 0;
     // equalizer_ is user configuration and is intentionally kept
 }
 
@@ -661,6 +662,8 @@ bool Mp3Decoder::skip_tag(const uint8_t* input, size_t input_len, size_t& bytes_
         this->input_buffer_fill_ = 0;
     }
 
+    this->end_track_at_tag();
+
     // Skip as much of the tag as the input holds, and the rest on later calls
     bytes_consumed = std::min(input_len, tag_size - held);
     this->tag_skip_remaining_ = tag_size - held - bytes_consumed;
@@ -693,6 +696,37 @@ void Mp3Decoder::take_input(const uint8_t* input, size_t input_len, size_t& byte
     bytes_consumed += to_copy;
 }
 
+bool Mp3Decoder::begin_frame(const uint8_t* frame, size_t frame_len) {
+    // Files joined end to end need not differ in format, so a new track is
+    // recognized by any of:
+    //   - a Xing/Info header, which replaces the trims with its own
+    //   - a tag since the last frame (see end_track_at_tag())
+    //   - the frame after the last one the current track's header counted
+    // Without a header the new track has no trims, and the old end trim must
+    // go: once spent, it would drop everything from here on. It cannot go when
+    // it is spent, as the rest of the old track's frames are padding.
+    const bool is_header = this->record_vbr_header_frame(frame, frame_len);
+    this->stream_begun_ = true;
+    if (is_header) {
+        return true;
+    }
+    if (this->track_frames_remaining_ > 0) {
+        this->track_frames_remaining_--;
+    } else {
+        this->end_trim_active_ = false;
+    }
+    return false;
+}
+
+void Mp3Decoder::end_track_at_tag() {
+    // The end trim itself stays: the last frame may still be pending. A tag
+    // between a Xing/Info header and the audio ends nothing; the start trim is
+    // then still to come.
+    if (this->start_skip_remaining_ == 0) {
+        this->track_frames_remaining_ = 0;
+    }
+}
+
 bool Mp3Decoder::record_vbr_header_frame(const uint8_t* frame, size_t frame_len) {
     // Xing/Info/LAME tags are a Layer III convention: the tag sits where Layer
     // III side information would. A Layer I or II frame is always audio.
@@ -704,6 +738,11 @@ bool Mp3Decoder::record_vbr_header_frame(const uint8_t* frame, size_t frame_len)
     uint32_t frame_count = 0;
     if (!parse_vbr_header(frame, frame_len, this->version_, this->output_channels_, enc_delay,
                           enc_padding, frame_count)) {
+        return false;
+    }
+    // Audio can spell the magic by chance. A header frame holds no main data, so
+    // past the first frame, where a header is not expected, that must hold too.
+    if (this->stream_begun_ && read_side_info(frame, this->current_format()).main_bits > 0) {
         return false;
     }
 
@@ -721,6 +760,8 @@ bool Mp3Decoder::record_vbr_header_frame(const uint8_t* frame, size_t frame_len)
     //   total audio = frame_count * samples_per_frame - encoder_delay - padding
     // frame_count excludes this header frame. Needs the count field (flag bit 0);
     // when absent (frame_count == 0) or degenerate, the end is left untrimmed.
+    this->end_trim_active_ = false;  // Of the track before this one
+    this->track_frames_remaining_ = frame_count;
     if (frame_count > 0) {
         // NOLINTNEXTLINE(readability-magic-numbers)
         size_t spf = this->get_samples_per_frame();
@@ -757,13 +798,8 @@ bool Mp3Decoder::detect_format_change(const Mp3FrameInfo& info) {
     this->start_skip_remaining_ = 0;
     this->output_samples_remaining_ = 0;
     this->end_trim_active_ = false;
-
-    // Re-arm Xing/Info detection. A concatenated stream carries its own header
-    // frame; recheck the next frame so that header is recognized and skipped
-    // (and its delay/padding trimmed) instead of being decoded as audio. A
-    // stream with no such header fails the recheck and decodes normally, like
-    // any fresh stream's first frame.
-    this->vbr_header_checked_ = false;
+    this->track_frames_remaining_ = 0;
+    this->stream_begun_ = false;
     return true;
 }
 
@@ -832,6 +868,7 @@ void Mp3Decoder::classify_leftover() {
         if (tag_size == 0) {
             return;  // Only looks like a tag: the resync path takes it
         }
+        this->end_track_at_tag();
         const size_t skip = std::min(fill, tag_size);
         std::memmove(this->input_buffer_, this->input_buffer_ + skip, fill - skip);
         this->input_buffer_fill_ = fill - skip;
@@ -1020,20 +1057,6 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
     }
     const size_t frame_size = static_cast<size_t>(info.frame_length);
 
-    // The first frame may be a Xing/Info gapless header (silent payload,
-    // not audio). Detect it once, record the trim metadata, and skip it
-    // without decoding. Feeding it to pvmp3 is unnecessary and would
-    // emit a frame of silence. The filterbank stays cold either way, so
-    // the first real frame still carries the standard decoder delay that
-    // the start trim removes.
-    if (!this->vbr_header_checked_) {
-        this->vbr_header_checked_ = true;
-        if (this->record_vbr_header_frame(input, frame_size)) {
-            bytes_consumed = frame_size;
-            return MP3_OK;  // frame_decoded stays false -> no PCM emitted
-        }
-    }
-
     // A mid-stream change in sample rate, channel count, or version
     // invalidates the pipeline the caller configured at the probe. Report
     // it before decoding so the caller reconfigures (and resizes the
@@ -1044,6 +1067,18 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
         return MP3_STREAM_INFO_CHANGED;
     }
 
+    this->free_format_.active = info.free_format;  // Of a skipped header frame too
+
+    // A track's first frame may be a Xing/Info gapless header (silent payload,
+    // not audio). Record the trim metadata and skip it without decoding.
+    // Feeding it to pvmp3 is unnecessary and would emit a frame of silence.
+    // The first real frame still carries the standard decoder delay that the
+    // start trim removes (after another track, that delay holds its overlap).
+    if (this->begin_frame(input, frame_size)) {
+        bytes_consumed = frame_size;
+        return MP3_OK;  // frame_decoded stays false -> no PCM emitted
+    }
+
     // Complete frame available -- zero-copy decode.
     // Bound OpenCore's reads to exactly this frame, preventing
     // it from reading past the frame into unrelated data.
@@ -1052,7 +1087,6 @@ Mp3Result Mp3Decoder::decode_direct(tPVMP3DecoderExternal& ext, const uint8_t* i
     ext.inputBufferCurrentLength = static_cast<int32>(frame_size);
     ext.inputBufferMaxLength = static_cast<int32>(frame_size);
     ext.freeFormatFrameLength = static_cast<int32>(frame_size);
-    this->free_format_.active = info.free_format;
 
     ERROR_CODE status = pvmp3_framedecoder(&ext, this->decoder_memory_);
 
@@ -1238,19 +1272,6 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
         return search;
     }
 
-    // First complete frame may be a Xing/Info gapless header: detect, record
-    // the trim metadata, and skip it without decoding (mirrors decode_direct).
-    if (!this->vbr_header_checked_) {
-        this->vbr_header_checked_ = true;
-        if (this->record_vbr_header_frame(this->input_buffer_, this->expected_frame_length_)) {
-            this->drop_buffered(this->expected_frame_length_);
-            this->expected_frame_length_ = 0;
-            // bytes_consumed already reflects the bytes taken from `input` this
-            // call; frame_decoded stays false so no PCM is emitted.
-            return MP3_OK;
-        }
-    }
-
     // Report a mid-stream format change before decoding (mirrors decode_direct).
     // Keep the buffered frame and expected_frame_length_ intact so the re-call
     // decodes it; bytes_consumed already reflects the input pulled this call.
@@ -1260,13 +1281,23 @@ Mp3Result Mp3Decoder::decode_buffered(tPVMP3DecoderExternal& ext, const uint8_t*
         return MP3_STREAM_INFO_CHANGED;
     }
 
+    this->free_format_.active = this->expected_frame_info_.free_format;
+
+    // Skip a Xing/Info gapless header without decoding (mirrors decode_direct)
+    if (this->begin_frame(this->input_buffer_, this->expected_frame_length_)) {
+        this->drop_buffered(this->expected_frame_length_);
+        this->expected_frame_length_ = 0;
+        // bytes_consumed already reflects the bytes taken from `input` this
+        // call; frame_decoded stays false so no PCM is emitted.
+        return MP3_OK;
+    }
+
     // Bound OpenCore to the frame, as decode_direct() does: bytes buffered after
     // it (the 4 that confirmed its header) must not change how it decodes.
     ext.pInputBuffer = this->input_buffer_;
     ext.inputBufferCurrentLength = static_cast<int32>(this->expected_frame_length_);
     ext.inputBufferMaxLength = static_cast<int32>(MP3_INPUT_BUFFER_SIZE);
     ext.freeFormatFrameLength = static_cast<int32>(this->expected_frame_length_);
-    this->free_format_.active = this->expected_frame_info_.free_format;
 
     ERROR_CODE status = pvmp3_framedecoder(&ext, this->decoder_memory_);
 
