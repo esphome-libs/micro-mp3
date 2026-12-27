@@ -715,6 +715,9 @@ private:
     /// arms end trimming via output_samples_remaining_. The caller is
     /// responsible for consuming the frame's bytes and emitting no PCM.
     ///
+    /// After a stream's first frame, the frame must also hold no main data, as
+    /// audio can spell the magic by chance.
+    ///
     /// @param frame     Pointer to a complete frame (header + body)
     /// @param frame_len Length of the frame in bytes
     /// @return true if the frame was a Xing/Info header frame (skip it)
@@ -946,6 +949,7 @@ private:
     uint8_t staged_begin_{0};     // Next frame of a split step in the step buffer
     uint8_t staged_end_{0};       // End of the kept frames in the step buffer
     TagType pending_tag_{};       // Tag the buffered fragment may start (0 = NONE)
+    bool stream_begun_{false};    // True after the first frame since a start or format change
     bool probe_done_{false};      // True after first frame header parsed (probe complete)
     Mp3Version version_{MP3_MPEG1};
     uint8_t layer_{0};

@@ -4397,7 +4397,43 @@ static bool test_joined_tracks() {
     CHECK(decode_joined("tag after Info", join_bytes({info, id3v1, audio, xing}), out));
     CHECK(is_joined("tag after Info", out.pcm, xing_ref.pcm, xing_ref.pcm));
 
+    // Audio that spells the magic of a header is still audio. This frame does
+    // not use the bytes where the magic goes, so the output must not change.
+    std::vector<uint8_t> spelled = read_file("sine_mono_44100.mp3");
+    const std::vector<size_t> mono_starts = frame_starts(spelled);
+    CHECK(mono_starts.size() > 5);
+    const char magic[] = {'I', 'n', 'f', 'o'};
+    std::copy_n(magic, 4, spelled.begin() + static_cast<std::ptrdiff_t>(mono_starts[5]) + 4 + 17);
+    CHECK(decode_joined("audio with magic", spelled, out));
+    CHECK(out.pcm == reference_decode("sine_mono_44100.mp3").pcm);
+
+    // A header frame that claims main data (part2_3_length of the first granule)
+    // counts as one at the start of a stream only. Later it is taken for audio:
+    // its track plays, untrimmed.
+    std::vector<uint8_t> odd = xing;
+    odd[7] = 0x10;
+    CHECK(decode_joined("odd header", odd, out));
+    CHECK(out.pcm == xing_ref.pcm);
+    CHECK(decode_joined("Xing, odd header", join_bytes({xing, odd}), out));
+    CHECK(out.pcm.size() > 2 * xing_ref.pcm.size());
+
 #ifdef MICRO_MP3_FREE_FORMAT
+    // A standard track of one frame after a free-format one: its header frame,
+    // though skipped, ends the free format, so the last frame needs no more
+    // input to be confirmed
+    {
+        const std::vector<uint8_t> one(xing.begin(),
+                                       xing.begin() + static_cast<std::ptrdiff_t>(starts[2]));
+        const DecodeOutput free_ref = reference_decode("sine_stereo_44100_free.mp3");
+        DecodeOutput one_ref;
+        CHECK(!free_ref.errored);
+        CHECK(decode_joined("one frame", one, one_ref));
+        CHECK(!one_ref.pcm.empty());
+        CHECK(decode_joined("free, one frame",
+                            join_bytes({read_file("sine_stereo_44100_free.mp3"), one}), out));
+        CHECK(is_joined("free, one frame", out.pcm, free_ref.pcm, one_ref.pcm));
+    }
+
     // A free-format frame is decoded with the 4 bytes after it buffered. Those
     // may start a tag, which must not undo the end trim of that last frame, but
     // still end the track if frames were lost before it.
