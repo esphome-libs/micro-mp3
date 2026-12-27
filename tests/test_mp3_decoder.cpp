@@ -4407,6 +4407,44 @@ static bool test_joined_tracks() {
     CHECK(decode_joined("audio with magic", spelled, out));
     CHECK(out.pcm == reference_decode("sine_mono_44100.mp3").pcm);
 
+    // Nor may it be skipped if it is damaged as well: a wrong CRC, or the
+    // reserved emphasis, says nothing about how much audio the frame holds
+    const std::vector<uint8_t> crc_file = read_file("sine_mono_44100_crc.mp3");
+    const std::vector<size_t> crc_starts = frame_starts(crc_file);
+    CHECK(crc_starts.size() > 6);
+    for (size_t offset : {static_cast<size_t>(4 + 17), static_cast<size_t>(4 + 2 + 17)}) {
+        std::vector<uint8_t> damaged = crc_file;
+        const auto frame = damaged.begin() + static_cast<std::ptrdiff_t>(crc_starts[6]);
+        frame[4] = static_cast<uint8_t>(frame[4] ^ 0x55);
+        DecodeOutput damaged_ref;
+        CHECK(decode_joined("wrong CRC", damaged, damaged_ref));
+        std::copy_n(magic, 4, frame + static_cast<std::ptrdiff_t>(offset));
+        CHECK(decode_joined("wrong CRC with magic", damaged, out));
+        CHECK(out.pcm == damaged_ref.pcm);
+    }
+    {
+        std::vector<uint8_t> emphasis = read_file("sine_mono_44100.mp3");
+        const auto frame = emphasis.begin() + static_cast<std::ptrdiff_t>(mono_starts[5]);
+        frame[3] = static_cast<uint8_t>((frame[3] & 0xFC) | 0x02);
+        DecodeOutput emphasis_ref;
+        CHECK(decode_joined("reserved emphasis", emphasis, emphasis_ref));
+        std::copy_n(magic, 4, frame + 4 + 17);
+        CHECK(decode_joined("reserved emphasis with magic", emphasis, out));
+        CHECK(out.pcm == emphasis_ref.pcm);
+    }
+
+    // A header frame with a CRC still starts a track, even if the CRC is wrong
+    {
+        const DecodeOutput crc_ref = reference_decode("sine_mono_44100_crc.mp3");
+        CHECK(!crc_ref.errored);
+        std::vector<uint8_t> wrong = crc_file;
+        wrong[4] = static_cast<uint8_t>(wrong[4] ^ 0x55);
+        for (const std::vector<uint8_t>& second : {crc_file, wrong}) {
+            CHECK(decode_joined("CRC", join_bytes({crc_file, second}), out));
+            CHECK(is_joined("CRC", out.pcm, crc_ref.pcm, crc_ref.pcm));
+        }
+    }
+
     // A header frame that claims main data (part2_3_length of the first granule)
     // counts as one at the start of a stream only. Later it is taken for audio:
     // its track plays, untrimmed.
