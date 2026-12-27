@@ -448,6 +448,24 @@ public:
     /// @return Samples per channel per frame (0 if not yet decoded)
     size_t get_samples_per_frame() const;
 
+    /// @brief Get the length of the track, if its header gives it
+    ///
+    /// The samples per channel that decode() outputs for the whole track, after
+    /// gapless trimming, if no frame is lost or damaged. Comes from the frame
+    /// count in a Xing/Info or VBRI header and is as right as that count. It is
+    /// never an estimate: it is 0 if the stream has no such count. Divide by
+    /// get_sample_rate() for seconds.
+    ///
+    /// Known from MP3_STREAM_INFO_READY on, and does not count down. After
+    /// MP3_STREAM_INFO_CHANGED it describes the track that starts there. A
+    /// joined track of the same format is not reported to the caller; the length
+    /// is 0 from its first frame on.
+    ///
+    /// @return Samples per channel, or 0 if unknown
+    uint64_t get_total_samples_per_channel() const {
+        return this->total_samples_;
+    }
+
     /// @brief Get the MPEG version of the decoded stream
     /// @return Mp3Version (MP3_MPEG1, MP3_MPEG2, or MP3_MPEG2_5).
     ///         Returns MP3_MPEG1 if not yet decoded.
@@ -695,32 +713,36 @@ private:
     /// @brief Assign the next frame to its track, starting a new one if need be
     ///
     /// Called once for every whole frame of the current format, before it is
-    /// decoded. A Xing/Info header frame, a frame after a tag, and a frame past
-    /// the current track's frame count start a new track: the old track's end
-    /// trim no longer applies.
+    /// decoded. A Xing/Info or VBRI header frame, a frame after a tag, and a
+    /// frame past the current track's frame count start a new track: the old track's end
+    /// trim and length no longer apply.
     ///
     /// @param frame     Pointer to a complete frame (header + body)
     /// @param frame_len Length of the frame in bytes
-    /// @return true if the frame is a Xing/Info header frame (skip it)
+    /// @return true if the frame is a Xing/Info or VBRI header frame (skip it)
     bool begin_frame(const uint8_t* frame, size_t frame_len);
 
     /// @brief Note a metadata tag: the next frame starts a new track
     void end_track_at_tag();
 
-    /// @brief Classify a complete frame and, if it is a Xing/Info header frame,
-    ///        arm the gapless start and end trim state
+    /// @brief Classify a complete frame and, if it is a Xing/Info or VBRI header
+    ///        frame, arm the gapless start and end trims and set the length
     ///
     /// On a header frame, primes start_skip_remaining_ with the encoder delay
-    /// plus the fixed decoder delay, and (when the Xing frame count is present)
-    /// arms end trimming via output_samples_remaining_. The caller is
-    /// responsible for consuming the frame's bytes and emitting no PCM.
+    /// plus the fixed decoder delay, and (when the frame count is present)
+    /// arms end trimming via output_samples_remaining_ and sets total_samples_.
+    /// The caller is responsible for consuming the frame's bytes and emitting no
+    /// PCM.
+    ///
+    /// Reading the same frame again changes nothing, so the probe and a format
+    /// change call it early, for the length.
     ///
     /// After a stream's first frame, the frame must also hold no main data, as
     /// audio can spell the magic by chance.
     ///
     /// @param frame     Pointer to a complete frame (header + body)
     /// @param frame_len Length of the frame in bytes
-    /// @return true if the frame was a Xing/Info header frame (skip it)
+    /// @return true if the frame was a Xing/Info or VBRI header frame (skip it)
     bool record_vbr_header_frame(const uint8_t* frame, size_t frame_len);
 
     /// @brief Whether a frame header must be confirmed by the header after it
@@ -927,21 +949,25 @@ private:
     void* decoder_memory_{nullptr};   // Decoder state memory (opaque to OpenCore)
     uint8_t* input_buffer_{nullptr};  // Internal input buffer for accumulating MP3 data
 
+    // 64-bit fields
+    uint64_t output_samples_remaining_{
+        0};                      // Per-channel output samples still allowed (gapless end)
+    uint64_t total_samples_{0};  // Track length per channel after trimming (0 = unknown)
+
     // size_t fields
-    size_t expected_frame_length_{0};     // MP3 frame length from parsed header, 0 = unknown
-    size_t input_buffer_fill_{0};         // Number of valid bytes in the internal input buffer
-    size_t output_samples_remaining_{0};  // Per-channel output samples still allowed (gapless end)
-    size_t start_skip_remaining_{0};      // Leading PCM samples to drop at start (gapless)
-    size_t tag_skip_remaining_{0};  // Remaining bytes of a detected metadata tag (0 = no skip)
+    size_t expected_frame_length_{0};  // MP3 frame length from parsed header, 0 = unknown
+    size_t input_buffer_fill_{0};      // Number of valid bytes in the internal input buffer
+    size_t start_skip_remaining_{0};   // Leading PCM samples to drop at start (gapless)
+    size_t tag_skip_remaining_{0};     // Remaining bytes of a detected metadata tag (0 = no skip)
 
     // 32-bit fields
     uint32_t bitrate_{0};      // Stream bitrate (set after first successful decode)
     uint32_t sample_rate_{0};  // Stream sample rate (set after first successful decode)
-    // Frames left by the current track's Xing count (0 = track over, or no count)
+    // Frames left by the current track's header count (0 = track over, or no count)
     uint32_t track_frames_remaining_{0};
 
     // 8-bit fields
-    bool end_trim_active_{false};          // True when the Xing frame count armed end trimming
+    bool end_trim_active_{false};          // True when a frame count armed end trimming
     Mp3Equalizer equalizer_{MP3_EQ_FLAT};  // Equalizer preset (applied per-frame during decode)
     bool initialized_{false};              // True after decoder memory is allocated and set up
     uint8_t output_channels_{0};  // Decoded channel count (1 = mono, 2 = stereo), 0 = unknown

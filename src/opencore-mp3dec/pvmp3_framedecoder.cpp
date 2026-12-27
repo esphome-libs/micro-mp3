@@ -137,6 +137,12 @@ Input
 ; Function Prototype declaration
 ----------------------------------------------------------------------------*/
 
+/*
+ * microMP3 ADDITION: up to this length, a frame's side information is read from
+ * a zero-padded copy. Covers every frame with less than 3 bytes after it.
+ */
+static const int32 SHORT_FRAME_BYTES = 40;
+
 /*----------------------------------------------------------------------------
 ; LOCAL STORE/BUFFER/POINTER DEFINITIONS
 ; Variable declaration - defined here and used outside this module
@@ -217,16 +223,17 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
      * microMP3 FIX: reject a frame whose buffer cannot hold the header, the
      * optional CRC, and the full side information before pvmp3_get_side_info
      * reads them. The completeness check further down (predicted_frame_size vs
-     * inputBufferCurrentLength) runs only AFTER the side info is parsed, and
+     * inputBufferCurrentLength) runs only AFTER the side info is parsed.
+     * Found by libFuzzer + ASan.
+     *
      * getNbits unconditionally prefetches a 4-byte word, so the last side-info
      * read can touch up to 3 bytes past the side info's final byte. On the
-     * zero-copy direct path the buffer is bounded to exactly the frame, so a
-     * degenerate sub-side-info frame (e.g. 8 kbps MPEG2 stereo at 24 kHz: a
-     * 24-byte frame whose 4 + 2 + 17 = 23 header/CRC/side-info bytes leave no
-     * slack for the prefetch) read past the caller's allocation. The 32-byte
-     * header floor used to mask this by rejecting every frame this small;
-     * lowering it to 5 (to admit valid sub-32-byte frames) exposed it.
-     * Found by libFuzzer + ASan.
+     * zero-copy direct path the buffer is bounded to exactly the frame, and a
+     * valid frame can leave less than that: with a CRC, 8 kbps MPEG2 stereo at
+     * 24 kHz has 24-byte frames with 4 + 2 + 17 = 23 bytes of header, CRC and
+     * side info (lame writes them). A frame that short (at most
+     * 4 + 2 + 32 + 2 bytes) needs no slack here: its side info is read from a
+     * copy with zeros after it (see below).
      *
      * Scoped to Layer III: side info exists only for Layer III. Layers I and
      * II never reach pvmp3_get_side_info; for them the whole frame must be
@@ -239,9 +246,10 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                                 : ((info->mode == MPG_MD_MONO) ?  9 : 17);
         /* bits still to be read from the raw input: optional 16-bit CRC + side info */
         int32 region_bits = (info->error_protection ? 16 : 0) + (side_info_bytes << 3);
-        /* byte index of the last bit, widened by the getNbits 4-byte prefetch window */
-        int32 last_byte = (int32)((pVars->inputStream.usedBits + region_bits - 1) >> 3) + 3;
-        if (last_byte >= (int32)pVars->inputStream.inputBufferCurrentLength)
+        int32 last_byte = (int32)((pVars->inputStream.usedBits + region_bits - 1) >> 3);
+        int32 length = (int32)pVars->inputStream.inputBufferCurrentLength;
+        int32 slack = (length <= SHORT_FRAME_BYTES) ? 0 : 3;
+        if (last_byte + slack >= length)
         {
             pExt->outputFrameSize = 0;
             return NO_ENOUGH_MAIN_DATA_ERROR;
@@ -368,10 +376,27 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
          * during the decoded of the associated frame
          */
 
-        errorCode = pvmp3_get_side_info(&pVars->inputStream,
-                                        &pVars->sideInfo,
-                                        info,
-                                        &computed_crc);
+        if (pVars->inputStream.inputBufferCurrentLength <= SHORT_FRAME_BYTES)
+        {
+            /* microMP3 ADDITION: leave room for getNbits()'s prefetch (see above) */
+            uint8 padded_frame[SHORT_FRAME_BYTES + 3] = {0};
+            pv_memcpy(padded_frame, pVars->inputStream.pBuffer,
+                      pVars->inputStream.inputBufferCurrentLength);
+            tmp3Bits padded_stream = pVars->inputStream;
+            padded_stream.pBuffer = padded_frame;
+            errorCode = pvmp3_get_side_info(&padded_stream,
+                                            &pVars->sideInfo,
+                                            info,
+                                            &computed_crc);
+            pVars->inputStream.usedBits = padded_stream.usedBits;
+        }
+        else
+        {
+            errorCode = pvmp3_get_side_info(&pVars->inputStream,
+                                            &pVars->sideInfo,
+                                            info,
+                                            &computed_crc);
+        }
 
         if (errorCode != NO_DECODING_ERROR)
         {

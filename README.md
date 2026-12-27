@@ -14,6 +14,7 @@ Streaming MP3 decoder for embedded devices. Fixed-point decoder forked from Open
 - **MP3 frame synchronization**: Built-in frame header parsing handles sync-word detection and frame-boundary alignment. No external demuxer needed.
 - **Metadata tag skipping**: Automatically detects and skips ID3v2 tags (leading or between chained tracks) and trailing ID3v1/APE tags, even when they span chunk boundaries.
 - **Gapless trimming**: Automatically removes encoder delay and end padding from Layer III files with a Xing/Info/LAME header, so output length matches the source audio. Files joined end to end are each trimmed by their own header.
+- **Track length**: The exact number of samples a track decodes to is known before any audio is output, if the file has a Xing/Info or VBRI (Fraunhofer) header with a frame count.
 - **PSRAM-aware allocation**: Configurable memory placement with automatic fallback.
 - **MPEG version support**: MPEG 1 (44.1/48/32kHz), MPEG 2 (22.05/24/16kHz), and MPEG 2.5 (11.025/12/8kHz) Layer III
 - **Optional Layer I and II**: MPEG 1 and MPEG 2 Layer I (`.mp1`) and Layer II (`.mp2`, as in DAB and DVB broadcast audio), off by default (see [Layer I and II](#layer-i-and-ii))
@@ -108,6 +109,7 @@ A WAV file holds one format, so `mp3_to_wav` stops at the first `MP3_STREAM_INFO
 | `get_version()` | MPEG version: `MP3_MPEG1`, `MP3_MPEG2`, or `MP3_MPEG2_5` |
 | `get_layer()` | MPEG audio layer: 1, 2, or 3 (always 3 unless built with Layer I and II; 0 until first decode) |
 | `get_samples_per_frame()` | PCM samples per channel per frame (1152 for Layer II and MPEG1 Layer III, 576 for MPEG2/2.5 Layer III, 384 for Layer I; 0 until first decode) |
+| `get_total_samples_per_channel()` | Length of the track in samples per channel after gapless trimming, from its Xing/Info or VBRI header. Known from `MP3_STREAM_INFO_READY` on; 0 if the stream does not say (never an estimate), and from the first frame of a joined track of the same format on |
 | `get_min_output_buffer_bytes()` | Always `MP3_MIN_OUTPUT_BUFFER_BYTES` (4608), the recommended size, which takes a whole MP3 frame per call. Despite the name, not the minimum (one frame) |
 | `get_pending_samples()` | Decoded samples per channel not yet output (the unit of `samples_decoded`); nonzero only with a buffer smaller than an MP3 frame |
 | `set_equalizer(eq)` | Set equalizer preset; takes effect on next `decode()` call |
@@ -304,7 +306,7 @@ Total internal allocation: ~22.4KB (decoder state + input buffer; ~25.8KB with f
 
 ## Testing
 
-The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, joined tracks of one format and wrong Xing frame counts, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
+The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, joined tracks of one format and wrong Xing frame counts, the track length and VBRI headers, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
 
 ```bash
 cd tests

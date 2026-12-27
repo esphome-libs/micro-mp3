@@ -92,6 +92,14 @@ ffmpeg -hide_banner -loglevel error -y \
 lame --quiet -p -b 128 data/crc_tmp.wav data/sine_mono_44100_crc.mp3
 rm -f data/crc_tmp.wav
 
+# MPEG2 stereo with CRCs that ends on an 8 kbps frame: 24 bytes, only one of
+# them after the side information.
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "anoisesrc=r=24000:a=0.3:seed=1:d=1" -af atrim=end_sample=2400 \
+    -ac 2 -c:a pcm_s16le data/crc_tmp.wav
+lame --quiet --preset 64 -p data/crc_tmp.wav data/noise_stereo_24000_crc.mp3
+rm -f data/crc_tmp.wav
+
 # Free format (bitrate index 0, the frame length is not in the header), lame
 # --freeformat at bitrates no table holds. MPEG1 stereo at 150 kbps: 489- and
 # 490-byte frames (padding), with a free-format Info/LAME frame. MPEG2 mono at
