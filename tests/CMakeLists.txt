@@ -39,6 +39,11 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/.. micro-mp3-build)
 
 add_executable(test_mp3_decoder test_mp3_decoder.cpp)
 target_link_libraries(test_mp3_decoder PRIVATE micro_mp3)
+# The library's project() version, which version.h must match (version test)
+get_directory_property(MICRO_MP3_PROJECT_VERSION
+    DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/.. DEFINITION micro_mp3_VERSION)
+target_compile_definitions(test_mp3_decoder PRIVATE
+    MICRO_MP3_PROJECT_VERSION="${MICRO_MP3_PROJECT_VERSION}")
 target_compile_options(test_mp3_decoder PRIVATE
     -Wall
     -Wextra
@@ -89,6 +94,7 @@ add_test(NAME symbol_prefix
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_prefix.cmake)
 
 set(DECODER_TESTS
+    version
     free_format_patterns
     stream_info_contract
     chunked_invariance

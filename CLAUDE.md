@@ -17,7 +17,7 @@ src/free_format.*           # Free-format frame length measuring
 src/metadata_tags.*         # ID3v1, ID3v2 and APE tag detection and sizes
 src/vbr_header.*            # Xing/Info/LAME and VBRI header frame parsing
 src/alloc.h                 # Decoder memory allocation (Kconfig placement)
-include/micro_mp3/          # Public API header (mp3_decoder.h)
+include/micro_mp3/          # Public API header (mp3_decoder.h), version macros (version.h; numbers rewritten by release-drafter.yml)
 cmake/                      # Build modules (source lists, host and ESP-IDF configuration)
 examples/decode_benchmark/  # ESP32 benchmark example (esp32, esp32s3, esp32p4)
 host_examples/mp3_to_wav/   # mp3_to_wav CLI decoder

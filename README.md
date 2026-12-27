@@ -143,6 +143,22 @@ Use `result < 0` to check for any error. Use `result >= 0` for non-error (succes
 | `MP3_MIN_OUTPUT_BUFFER_BYTES` | 4608 | Recommended output buffer size (1152 x 2ch x 2 bytes): takes a whole MP3 frame of any stream per call. Despite the name, not the minimum, which is one frame |
 | `MP3_INPUT_BUFFER_SIZE` | 1536 | Internal input buffer size; holds the largest frame (1441 bytes). 1792 when built with Layer I and II, for MPEG1 Layer II's 1729-byte frames; 2920 when built with free format, for frames of up to 2882 bytes |
 
+### Library Version
+
+`micro_mp3/version.h`, which `mp3_decoder.h` includes, gives the library's version for checks at compile time:
+
+| Macro | Description |
+| ----- | ----------- |
+| `MICRO_MP3_VERSION` | String, such as `"0.7.0"` |
+| `MICRO_MP3_VERSION_MAJOR`, `_MINOR`, `_PATCH` | The three numbers |
+| `MICRO_MP3_VERSION_NUM` | The version as one number, to compare with `MICRO_MP3_VERSION_VAL(major, minor, patch)` |
+
+```cpp
+#if MICRO_MP3_VERSION_NUM >= MICRO_MP3_VERSION_VAL(0, 7, 0)
+```
+
+Releases before 0.7.0 define none of these. To support them too, test `#ifdef MICRO_MP3_VERSION_NUM` first.
+
 ### Output Channels
 
 By default the output has the stream's channel count. A decoder constructed with a channel count always outputs that many, for every stream it decodes:

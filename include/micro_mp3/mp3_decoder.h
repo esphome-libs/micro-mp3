@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "version.h"  // IWYU pragma: export
+
 #include <cstddef>
 #include <cstdint>
 
