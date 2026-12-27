@@ -27,11 +27,15 @@
  * whole-frame buffer fed 5 bytes at a time. Every decode drains its pending
  * output with a null input after the last chunk.
  *
+ * A stereo stream is also decoded to mono, which must be the mean of the stereo
+ * decode's channels to within rounding (frames at full scale, which may have
+ * clipped, are not compared). The vectors hold every kind of joint stereo.
+ *
  * Prints one line ending in a status:
- *   PASS      every small-buffer decode matched its reference
+ *   PASS      every small-buffer decode, and mono, matched its reference
  *   EMPTY     the reference decoded no samples (nothing to compare)
  *   REJECTED  the reference decode returned a fatal decoder error
- *   FAIL      a small-buffer decode errored or differed (exit status 1)
+ *   FAIL      one of those decodes errored or differed (exit status 1)
  * PASS, EMPTY and REJECTED exit 0. A crash or a sanitizer report exits nonzero
  * before the line is printed; run_conformance.sh --partial fails on any
  * nonzero exit.
@@ -42,8 +46,10 @@
 #include "conformance_common.h"
 #include "micro_mp3/mp3_decoder.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -59,6 +65,21 @@ size_t first_difference(const std::vector<int16_t>& a, const std::vector<int16_t
         i++;
     }
     return i;
+}
+
+// Index of the first mono sample that is not the mean of the stereo frame, or
+// mono.size(). Each decode rounds to 16 bits.
+size_t first_wrong_mix(const std::vector<int16_t>& mono, const std::vector<int16_t>& stereo) {
+    constexpr int MAX_TWICE_DIFF = 4;
+    for (size_t i = 0; i < mono.size(); i++) {
+        const int left = stereo[2 * i];
+        const int right = stereo[(2 * i) + 1];
+        const bool clipped = std::max(std::abs(left), std::abs(right)) >= INT16_MAX;
+        if (!clipped && std::abs((2 * mono[i]) - (left + right)) > MAX_TWICE_DIFF) {
+            return i;
+        }
+    }
+    return mono.size();
 }
 
 }  // namespace
@@ -136,6 +157,19 @@ int main(int argc, char* argv[]) {
                         "difference at %zu | FAIL\n",
                         base, run.frames, run.chunk, run.polls ? 1 : 0, ok ? "differs" : "errored",
                         pcm.size(), run.expected->size(), first_difference(pcm, *run.expected));
+            return 1;
+        }
+    }
+
+    if (ref_info.channels == 2 && ref_info.format_changes == 0) {
+        std::vector<int16_t> mono;
+        conformance::DecodeInfo info;
+        const bool ok = conformance::decode_all(bitstream, mono, info, 0, SIZE_MAX, false, 1) &&
+                        2 * mono.size() == ref.size();
+        const size_t wrong = ok ? first_wrong_mix(mono, ref) : 0;
+        if (!ok || wrong != mono.size()) {
+            std::printf("%-44s mono: %zu samples vs %zu stereo, first wrong at %zu | FAIL\n", base,
+                        mono.size(), ref.size(), wrong);
             return 1;
         }
     }

@@ -366,7 +366,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         return 0;
     }
 
-    Mp3Decoder dec;
+    // Output channels: as in the stream, mono, stereo, or (3) out of range
+    Mp3Decoder dec((ctrl[0] >> 3) & 0x03);
     size_t out_bytes = pcfg.big_output ? 2 * micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES
                                        : micro_mp3::MP3_MIN_OUTPUT_BUFFER_BYTES;
     if (pcfg.output_frames > 0) {

@@ -576,6 +576,29 @@ silences the frame and clears the history, as the Layer III path does.
 Ancillary data, and any MPEG-2 multichannel extension in it, is skipped, so a
 multichannel Layer II stream decodes as its backward-compatible stereo mix.
 
+### `pvmp3_downmix.h`: output channel count
+
+The caller can ask for mono or stereo output whatever the stream has
+(`outputChannels` in `pvmp3decoder_api.h`; 0 keeps the stream's count). Upstream
+has no such option.
+
+- **Stereo to mono**, (left + right) / 2, is mixed in `pvmp3_framedecoder()`
+  after the stereo processing and before the filterbanks. They are linear, so
+  this equals mixing the PCM, with one channel to transform. Each value is
+  halved before the sum, which cannot overflow then.
+- A granule whose channels differ in block type needs both IMDCTs. Its lines are
+  halved first, and the two outputs and overlaps are added up after them. The
+  right channel's overlap is cleared each time, so the left one's is the mix's.
+- In mid/side stereo without intensity stereo, mono is the mid channel divided by
+  sqrt(2). The side channel's Huffman data is skipped (`part2_3_length` bits),
+  and `global_gain` less 2 gives the factor.
+- Layers I and II are mixed in the subband domain (`pvmp3_layer12.cpp`).
+- **Mono to stereo** is a copy of the synthesized samples in
+  `pvmp3_synthesize()`. When the stream turns from mono to stereo, the right
+  channel takes over the left one's filterbank history, which is what it output.
+- `tmp3dec_file` has two more fields: `synthChannels`, the channels run through
+  the synthesis filterbank, and `outputChannels`, those written.
+
 ### Layer I and II support in existing files
 
 `pvmp3_framedecoder.cpp`, `pvmp3_poly_phase_synthesis.cpp` / `.h`,

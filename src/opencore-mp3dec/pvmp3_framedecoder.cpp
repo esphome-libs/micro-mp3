@@ -108,6 +108,7 @@ Input
 #include "pvmp3_reorder.h"
 #include "pvmp3_dequantize_sample.h"
 #include "pvmp3_stereo_proc.h"
+#include "pvmp3_downmix.h"
 #include "pvmp3_mpeg2_stereo_proc.h"
 #include "pvmp3_get_side_info.h"
 #include "pvmp3_get_scale_factors.h"
@@ -295,8 +296,34 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
     }
 #endif
 
+    int32 previous_channels = pVars->num_channels;
     pVars->num_channels = (info->mode == MPG_MD_MONO) ? 1 : 2;
     pExt->num_channels = pVars->num_channels;
+
+    /*
+     * microMP3 ADDITION: output a channel count other than the stream's. Stereo
+     * is mixed to mono before the filterbanks; mono is copied after them.
+     */
+    pVars->outputChannels = pExt->outputChannels ? pExt->outputChannels : pVars->num_channels;
+    pVars->synthChannels  = pVars->num_channels;
+    if (pVars->synthChannels > pVars->outputChannels)
+    {
+        pVars->synthChannels = pVars->outputChannels;
+    }
+    bool downmix = pVars->synthChannels < pVars->num_channels;
+
+    if (pExt->outputChannels == 2 && previous_channels == 1 && pVars->num_channels == 2)
+    {
+        /*
+         * The stream turned stereo without the caller being told: the right
+         * channel goes on from the mono signal it output so far.
+         */
+        pVars->perChan[RIGHT].overlap_bands = pVars->perChan[LEFT].overlap_bands;
+        pv_memcpy(pVars->perChan[RIGHT].overlap, pVars->perChan[LEFT].overlap,
+                  sizeof(pVars->perChan[RIGHT].overlap));
+        pv_memcpy(&pVars->perChan[RIGHT].circ_buffer[576], &pVars->perChan[LEFT].circ_buffer[576],
+                  480*sizeof(pVars->perChan[RIGHT].circ_buffer[0]));
+    }
 
     /*
      * microMP3 CHANGE: frames are synthesized in blocks of time steps (32
@@ -308,9 +335,7 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                         (info->layer_description == 3 && info->version_x == MPEG_1)) ? 2 : 1;
     int32 blockSteps = (info->layer_description == 1) ? 12 : FILTERBANK_BANDS;
 
-    int32 outputFrameSize = numBlocks * SUBBANDS_NUMBER * blockSteps;
-
-    outputFrameSize = (info->mode == MPG_MD_MONO) ? outputFrameSize : outputFrameSize << 1;
+    int32 outputFrameSize = numBlocks * SUBBANDS_NUMBER * blockSteps * pVars->outputChannels;
 
 
     /*
@@ -325,7 +350,7 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
      *  outputFrameSize reports the whole frame's PCM (all channels), now
      *  pending.
      */
-    if (pExt->outputFrameSize >= pVars->num_channels)
+    if (pExt->outputFrameSize >= pVars->outputChannels)
     {
         pExt->outputFrameSize = outputFrameSize;
     }
@@ -530,9 +555,29 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
          */
         for (gr = 0; gr < (1 + !(info->version_x)); gr++)
         {
+            /*
+             * microMP3 ADDITION: mixing to mono. Channels with the same
+             * transforms are mixed before them, others after the IMDCT. Mid/side
+             * stereo without intensity needs no mixing at all: mono is the mid
+             * channel / sqrt(2), so the side channel is not even decoded. The
+             * factor is two steps of global_gain (2^(1/4) each).
+             */
+            bool mix_first = downmix &&
+                             pvmp3_same_transform(&pVars->sideInfo.ch[ LEFT].gran[gr],
+                                                  &pVars->sideInfo.ch[RIGHT].gran[gr]);
+            bool mid_only  = mix_first && info->mode == MPG_MD_JOINT_STEREO &&
+                             (info->mode_ext & 0x3) == 0x2;
+            int32 decodeChannels    = mid_only  ? 1 : pVars->num_channels;
+            int32 transformChannels = mix_first ? 1 : pVars->num_channels;
+
             if (errorCode != NO_ENOUGH_MAIN_DATA_ERROR)
             {
-                for (ch = 0; ch < pVars->num_channels; ch++)
+                if (mid_only)
+                {
+                    pVars->sideInfo.ch[LEFT].gran[gr].global_gain -= 2;
+                }
+
+                for (ch = 0; ch < decodeChannels; ch++)
                 {
                     int32 part2_start = pVars->mainDataStream.usedBits;
 
@@ -575,7 +620,13 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 
                 }   /* for (ch=0; ch<stereo; ch++)  */
 
-                if (pVars->num_channels == 2)
+                if (mid_only)
+                {
+                    pVars->mainDataStream.usedBits +=
+                        pVars->sideInfo.ch[RIGHT].gran[gr].part2_3_length;
+                }
+
+                if (decodeChannels == 2)
                 {
 
                     int32 used_freq_lines = (pChVars[ LEFT]->used_freq_lines  >
@@ -607,11 +658,23 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                                                 used_freq_lines,
                                                 info);
                     }
+
+                    if (mix_first)
+                    {
+                        pvmp3_downmix(pChVars[LEFT]->work_buf_int32,
+                                      pChVars[RIGHT]->work_buf_int32,
+                                      used_freq_lines);
+                    }
+                    else if (downmix)
+                    {
+                        pvmp3_downmix_halve(pChVars[ LEFT]->work_buf_int32, used_freq_lines);
+                        pvmp3_downmix_halve(pChVars[RIGHT]->work_buf_int32, used_freq_lines);
+                    }
                 }
 
             } /* if ( errorCode != NO_ENOUGH_MAIN_DATA_ERROR) */
 
-            for (ch = 0; ch < pVars->num_channels; ch++)
+            for (ch = 0; ch < transformChannels; ch++)
             {
 
                 pvmp3_reorder(pChVars[ch]->work_buf_int32,
@@ -655,6 +718,14 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                                   pChVars[ ch]->used_freq_lines,
                                   pVars->Scratch_mem);
 
+                if (transformChannels > pVars->synthChannels)
+                {
+                    if (ch == LEFT)
+                    {
+                        continue;   /* the right channel is still to be added */
+                    }
+                    pvmp3_downmix_add_transformed(pChVars[LEFT], pChVars[RIGHT]);
+                }
 
                 /*
                  *   Polyphase synthesis
@@ -674,7 +745,7 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
                  */
                 if (gr == 0)
                 {
-                    pvmp3_poly_phase_synthesis_start(pChVars[ch],
+                    pvmp3_poly_phase_synthesis_start(pChVars[downmix ? LEFT : ch],
                                                      pExt->equalizerType,
                                                      blockSteps);
                 }
@@ -787,7 +858,8 @@ ERROR_CODE pvmp3_framedecoder(tPVMP3DecoderExternal *pExt,
 int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
 {
     tmp3dec_file *pVars = (tmp3dec_file *)pMem;
-    int32 numChannels = pVars->num_channels;
+    int32 numChannels = pVars->synthChannels;
+    int32 outChannels = pVars->outputChannels;
     int32 written = 0;
 
     while (written < maxSteps && pVars->synthGranulesLeft > 0)
@@ -803,12 +875,21 @@ int32 pvmp3_synthesize(void *pMem, int16 *pOutBuffer, int32 maxSteps)
         for (int32 ch = 0; ch < numChannels; ch++)
         {
             pvmp3_poly_phase_synthesis_steps(&pVars->perChan[ch],
-                                             numChannels,
+                                             outChannels,
                                              first,
                                              last,
                                              &pOutBuffer[ch]);
         }
-        pOutBuffer += (last - first) * numChannels * SUBBANDS_NUMBER;
+        if (numChannels < outChannels)
+        {
+            /* mono as stereo: the right channel is a copy */
+            int32 samples = (last - first) * SUBBANDS_NUMBER;
+            for (int32 i = 0; i < samples; i++)
+            {
+                pOutBuffer[2 * i + 1] = pOutBuffer[2 * i];
+            }
+        }
+        pOutBuffer += (last - first) * outChannels * SUBBANDS_NUMBER;
         written    += last - first;
 
         if (last < blockSteps)

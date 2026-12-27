@@ -70,6 +70,8 @@ foreach(fixture
     sine_stereo_32000_free640.mp3
     sine_mono_44100_crc.mp3
     noise_stereo_24000_crc.mp3
+    clicks_dual_44100.mp3
+    clicks_midside_44100.mp3
     sine_stereo_44100_l2.mp2
     sine_mono_24000_l2.mp2
     sine_stereo_44100_l2_64k.mp2)
@@ -108,6 +110,8 @@ set(DECODER_TESTS
     wrong_frame_count
     track_length
     vbri_header
+    output_channels
+    hidden_channel_change
     crc_validation
     equalizer_presets
     partial_output

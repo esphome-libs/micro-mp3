@@ -232,6 +232,14 @@ extern "C"
          */
         int32     freeFormatFrameLength;
 
+        /*
+         * microMP3 ADDITION. INPUT:
+         * Channels to output: 1 mixes stereo to mono, 2 copies mono to both
+         * channels, 0 outputs what the stream has. Must not change while a
+         * stream is decoded.
+         */
+        int32     outputChannels;
+
 
         /*
          * microMP3 CHANGE: upstream's pOutputBuffer is removed. PCM is written

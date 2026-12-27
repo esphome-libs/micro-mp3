@@ -118,6 +118,9 @@ static const Fixture FIXTURES[] = {
     {"sine_stereo_44100_noxing.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 0, false, 3},
     // Ends on an 8 kbps frame: 24 bytes, one of them after CRC and side info
     {"noise_stereo_24000_crc.mp3", 24000, 2, micro_mp3::MP3_MPEG2, 0, 2400, true, 3},
+    // Channels with different block types; mid/side stereo throughout
+    {"clicks_dual_44100.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 30870, true, 3},
+    {"clicks_midside_44100.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 128, 30870, true, 3},
 #ifdef MICRO_MP3_FREE_FORMAT
     // Free format (lame --freeformat): the bitrate comes from the frame length
     {"sine_stereo_44100_free.mp3", 44100, 2, micro_mp3::MP3_MPEG1, 150, 88200, true, 3},
@@ -2571,7 +2574,7 @@ static bool test_gapless_trim() {
                         fx.orig_samples);
             return false;
         }
-        if (fx.sample_rate == 44100 && fx.channels == 2) {
+        if (std::strcmp(fx.file, "sine_stereo_44100.mp3") == 0) {
             xing_emitted = emitted;  // for the no-Xing contrast below
         }
     }
@@ -4775,6 +4778,233 @@ static bool test_vbri_header() {
     return true;
 }
 
+// Decode `data` into a buffer of `frames` frames per call
+static std::vector<int16_t> decode_small(uint8_t channels, const std::vector<uint8_t>& data,
+                                         size_t frames) {
+    Mp3Decoder dec(channels);
+    std::vector<int16_t> pcm;
+    std::vector<int16_t> buf(frames * channels);
+    size_t off = 0;
+    while (true) {
+        size_t consumed = 0;
+        size_t samples = 0;
+        const Mp3Result r =
+            dec.decode(data.data() + off, data.size() - off, reinterpret_cast<uint8_t*>(buf.data()),
+                       buf.size() * sizeof(int16_t), consumed, samples);
+        off += consumed;
+        pcm.insert(pcm.end(), buf.begin(),
+                   buf.begin() + static_cast<std::ptrdiff_t>(samples * channels));
+        if (consumed == 0 && samples == 0 && r != micro_mp3::MP3_STREAM_INFO_READY) {
+            return pcm;
+        }
+    }
+}
+
+// Check mono output against the mean of a stereo decode's channels. Both sides
+// are rounded to 16 bits, so they may differ by up to 1.5. Frames where the
+// stereo output may have clipped are not compared: mono is mixed before that.
+static bool is_mono_mix(const char* name, const std::vector<int16_t>& mono,
+                        const std::vector<int16_t>& stereo) {
+    bool ok = stereo.size() == 2 * mono.size() && !mono.empty();
+    double sum = 0;
+    size_t i = 0;
+    for (; ok && i < mono.size(); i++) {
+        const int left = stereo[2 * i];
+        const int right = stereo[(2 * i) + 1];
+        if (std::max(std::abs(left), std::abs(right)) >= INT16_MAX) {
+            continue;
+        }
+        const int twice = (2 * mono[i]) - (left + right);
+        ok = std::abs(twice) <= 3;
+        sum += twice / 2.0;
+    }
+    ok = ok && std::abs(sum / static_cast<double>(mono.size())) < 0.1;
+    if (!ok) {
+        std::printf("    %s: mono is not the mix, at frame %zu of %zu\n", name, i, mono.size());
+    }
+    return ok;
+}
+
+// The constructor's channel count: stereo is mixed to mono, mono is copied to
+// both channels, and a stream that has that count already decodes as ever
+static bool test_output_channels() {
+    for (const Fixture& fx : FIXTURES) {
+        const std::vector<uint8_t> data = read_file(fx.file);
+        const DecodeOutput native = reference_decode(fx.file);
+        CHECK(!native.errored);
+        for (uint8_t channels = 1; channels <= 2; channels++) {
+            Mp3Decoder dec(channels);
+            const DecodeOutput out = decode_stream(dec, data.data(), data.size());
+            CHECK(!out.errored);
+            CHECK_EQ(out.decode_errors, 0);
+            CHECK_EQ(out.channels, channels);
+            CHECK_EQ(out.sample_rate, fx.sample_rate);
+            CHECK_EQ(dec.get_total_samples_per_channel(), fx.has_xing ? fx.orig_samples : 0);
+
+            if (channels == fx.channels) {
+                CHECK(out.pcm == native.pcm);
+            } else if (channels == 1) {
+                CHECK(is_mono_mix(fx.file, out.pcm, native.pcm));
+            } else {
+                CHECK_EQ(out.pcm.size(), 2 * native.pcm.size());
+                for (size_t i = 0; i < native.pcm.size(); i++) {
+                    CHECK_EQ(out.pcm[2 * i], native.pcm[i]);
+                    CHECK_EQ(out.pcm[(2 * i) + 1], native.pcm[i]);
+                }
+            }
+
+            // Neither the input's chunks nor the output buffer matter, and
+            // reset() keeps the setting
+            for (size_t chunk : {static_cast<size_t>(1), static_cast<size_t>(100)}) {
+                dec.reset();
+                CHECK_EQ(dec.get_channels(), 0);
+                CHECK(outputs_equal(decode_stream(dec, data.data(), data.size(), chunk), out));
+            }
+            for (size_t frames : {1, 33, 575}) {
+                CHECK(decode_small(channels, data, frames) == out.pcm);
+            }
+        }
+    }
+
+    // Block types no encoder at hand writes: the granules' window switching bits
+    // rewritten in one channel. What they decode to is noise, but the filterbanks
+    // are linear, so mono still is the mix.
+    const std::vector<uint8_t> clicks = read_file("clicks_dual_44100.mp3");
+    const std::vector<size_t> starts = frame_starts(clicks);
+    CHECK(starts.size() > 20);
+    for (size_t channel = 0; channel < 2; channel++) {
+        for (unsigned bits = 0; bits < 8; bits++) {
+            std::vector<uint8_t> file = clicks;
+            for (size_t f = 1; f < starts.size(); f++) {
+                for (size_t gr = 0; gr < 2; gr++) {
+                    // Side info: 20 bits, then 59 per granule and channel, with
+                    // the window switching flag, block type (2) and mixed block
+                    // flag from the 34th on
+                    const size_t bit = 20 + (59 * ((2 * gr) + channel)) + 33;
+                    uint8_t* side_info = &file[starts[f] + 4];
+                    const bool switched = ((side_info[bit / 8] >> (7 - (bit % 8))) & 1) != 0;
+                    const unsigned type = bits >> 1;
+                    if (!switched || type == 0) {
+                        continue;
+                    }
+                    for (size_t i = 0; i < 3; i++) {
+                        const size_t at = bit + 1 + i;
+                        const auto mask = static_cast<uint8_t>(0x80 >> (at % 8));
+                        const bool set = ((bits >> (2 - i)) & 1) != 0;
+                        side_info[at / 8] = static_cast<uint8_t>(set ? (side_info[at / 8] | mask)
+                                                                     : (side_info[at / 8] & ~mask));
+                    }
+                }
+            }
+            Mp3Decoder native;
+            Mp3Decoder mixed(1);
+            const DecodeOutput two = decode_stream(native, file.data(), file.size());
+            const DecodeOutput one = decode_stream(mixed, file.data(), file.size());
+            CHECK_EQ(one.decode_errors, two.decode_errors);
+            const std::string name = "channel " + std::to_string(channel) + ", block type and " +
+                                     "mixed flag " + std::to_string(bits);
+            CHECK(is_mono_mix(name.c_str(), one.pcm, two.pcm));
+        }
+    }
+
+    // Other values stand for the stream's count
+    const std::vector<uint8_t> stereo = read_file("sine_stereo_44100.mp3");
+    for (uint8_t channels : {0, 3, 255}) {
+        Mp3Decoder dec(channels);
+        const DecodeOutput out = decode_stream(dec, stereo.data(), stereo.size());
+        CHECK(outputs_equal(out, reference_decode("sine_stereo_44100.mp3")));
+    }
+
+    // One mono frame is 2 bytes, whatever the stream
+    Mp3Decoder dec(1);
+    int16_t sample = 0;
+    size_t consumed = 0;
+    size_t samples = 0;
+    CHECK_EQ(dec.decode(stereo.data(), stereo.size(), reinterpret_cast<uint8_t*>(&sample), 1,
+                        consumed, samples),
+             micro_mp3::MP3_STREAM_INFO_READY);
+    CHECK_EQ(dec.decode(stereo.data(), stereo.size(), reinterpret_cast<uint8_t*>(&sample), 1,
+                        consumed, samples),
+             micro_mp3::MP3_OUTPUT_BUFFER_TOO_SMALL);
+    return true;
+}
+
+// With an output channel count, a change of the stream's count alone is not
+// reported, and each track is still trimmed by its own header
+static bool test_hidden_channel_change() {
+    const std::vector<uint8_t> stereo = read_file("sine_stereo_44100.mp3");
+    const std::vector<uint8_t> mono = read_file("sine_mono_44100.mp3");
+    const std::vector<uint8_t> plain = read_file("sine_stereo_44100_noxing.mp3");
+    const std::vector<uint8_t> other_rate = read_file("sine_mono_24000_8kbps.mp3");
+
+    for (uint8_t channels = 1; channels <= 2; channels++) {
+        auto decode = [&](const std::vector<uint8_t>& data, size_t chunk = SIZE_MAX) {
+            Mp3Decoder dec(channels);
+            // Takes MP3_STREAM_INFO_CHANGED for a fatal error
+            DecodeOutput out = decode_stream(dec, data.data(), data.size(), chunk);
+            out.errored = out.errored || out.decode_errors != 0;
+            return out;
+        };
+        const DecodeOutput stereo_ref = decode(stereo);
+        const DecodeOutput mono_ref = decode(mono);
+        const DecodeOutput plain_ref = decode(plain);
+        for (size_t chunk : {SIZE_MAX, static_cast<size_t>(100), static_cast<size_t>(1)}) {
+            const DecodeOutput up = decode(join_bytes({mono, stereo}), chunk);
+            CHECK(!up.errored);
+            CHECK(is_joined("mono, stereo", up.pcm, mono_ref.pcm, stereo_ref.pcm));
+            const DecodeOutput down = decode(join_bytes({stereo, mono}), chunk);
+            CHECK(!down.errored);
+            CHECK(is_joined("stereo, mono", down.pcm, stereo_ref.pcm, mono_ref.pcm));
+            // No header: the first track's trims must not reach the second
+            const DecodeOutput bare = decode(join_bytes({mono, plain}), chunk);
+            CHECK(!bare.errored);
+            CHECK(is_joined("mono, no Xing", bare.pcm, mono_ref.pcm, plain_ref.pcm,
+                            static_cast<size_t>(channels) * 1152));
+        }
+
+        // The caller is not told, so the length is withdrawn
+        const std::vector<uint8_t> joined = join_bytes({mono, stereo});
+        Mp3Decoder dec(channels);
+        CHECK(!decode_stream(dec, joined.data(), mono.size()).errored);
+        CHECK_EQ(dec.get_total_samples_per_channel(), 66150);
+        dec.reset();
+        CHECK(!decode_stream(dec, joined.data(), joined.size()).errored);
+        CHECK_EQ(dec.get_total_samples_per_channel(), 0);
+
+        // Any other change still is reported
+        CHECK_EQ(decode(join_bytes({stereo, other_rate})).error,
+                 micro_mp3::MP3_STREAM_INFO_CHANGED);
+    }
+
+    // Mono turning stereo with stereo output: the right channel must go on from
+    // the mono signal, as the left one does, not from what it held before
+    // Cut in the middle of the tones, as the files end in silence.
+    auto cut = [](const std::vector<uint8_t>& file) {
+        const size_t end = frame_starts(file)[40];
+        return std::vector<uint8_t>(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(end));
+    };
+    const std::vector<uint8_t> loud = join_bytes({cut(plain), cut(mono), plain});
+    Mp3Decoder dec(2);
+    const DecodeOutput out = decode_stream(dec, loud.data(), loud.size());
+    CHECK(!out.errored);
+    const std::vector<int16_t> alone = reference_decode("sine_stereo_44100_noxing.mp3").pcm;
+    const size_t joint = out.pcm.size() - alone.size();
+    for (size_t i = 0; i < 1152; i++) {
+        // What the first track adds to the second one's start is the same in
+        // both channels
+        const int left = out.pcm[joint + (2 * i)] - alone[2 * i];
+        const int right = out.pcm[joint + (2 * i) + 1] - alone[(2 * i) + 1];
+        CHECK(std::abs(left - right) <= 2);
+    }
+
+    // Without a channel count the change is reported, as ever
+    const std::vector<uint8_t> joined = join_bytes({mono, stereo});
+    Mp3Decoder native;
+    CHECK_EQ(decode_stream(native, joined.data(), joined.size()).error,
+             micro_mp3::MP3_STREAM_INFO_CHANGED);
+    return true;
+}
+
 struct TestCase {
     const char* name;
     bool (*fn)();
@@ -4807,6 +5037,8 @@ static const TestCase TESTS[] = {
     {"wrong_frame_count", test_wrong_frame_count},
     {"track_length", test_track_length},
     {"vbri_header", test_vbri_header},
+    {"output_channels", test_output_channels},
+    {"hidden_channel_change", test_hidden_channel_change},
     {"crc_validation", test_crc_validation},
     {"equalizer_presets", test_equalizer_presets},
     {"partial_output", test_partial_output},
