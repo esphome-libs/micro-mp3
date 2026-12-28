@@ -181,6 +181,8 @@ The P4 decodes about 1.3x faster per stream than the S3 and scales nearly linear
 
 Measured on an ESP32 (rev v1.0) with flash at 80 MHz in DIO mode and PSRAM at 80 MHz, as `sdkconfig.defaults.esp32` sets.
 
+These tables come from one build of 0.6.2 with a favorable [code placement](#code-placement-on-the-original-esp32). One build of 0.7.0 took 22% to 25% longer for a single task (4.5s, 5.3s and 5.9s at 64, 128 and 320 kbps) and 1% to 8% longer for two to four, most of it from placement.
+
 This chip is older than revision 3, so the build needs ESP-IDF's PSRAM cache workaround, which is on by default. With it, the Xtensa polyphase window (`pvmp3_polyphase_filter_window_xtensa.S`) fences each of its stores, and GCC those of the C++ code. A build for revision 3 and later only (`CONFIG_ESP32_REV_MIN_3=y`) turns the workaround off and needs no fences.
 
 ESP-IDF requires 80 MHz flash before it allows 80 MHz PSRAM (at 40 MHz flash, `CONFIG_SPIRAM_SPEED_80M` silently falls back to 40 MHz). Before using these clocks in an application, note that some ESP32-WROVER-B and -E batches run flash at 80 MHz but PSRAM only at 40 MHz, and fail at boot with "PSRAM chip not found or not supported". Set `CONFIG_SPIRAM_SPEED_40M=y` on those boards.
@@ -275,9 +277,11 @@ On the original ESP32, one small cache per core holds code and read-only data fr
 
 In a test app on the ESP32 above (no PSRAM, 40 MHz DIO flash), shifting the unchanged decoder by 0 to 2 KB in flash changed the decode time by up to 7% for a 128 kbps stereo file and up to 31% for a 64 kbps 22.05 kHz mono file. With the whole library in IRAM, out of the cache's way, the variation was gone. Even the slowest layout used under 5% of one core for the mono file, so this matters for throughput comparisons, not for keeping up with playback.
 
+With the decoder in PSRAM the effect is larger, and where its memory lands matters too. On the same ESP32 (80 MHz flash and PSRAM, core 0), the start of each stereo clip was decoded with the code shifted in 8 steps of 2 KB and the decoder's memory in 8 steps of 2 KB. The median over the memory positions varied with the code position by 24% at 64 kbps, 19% at 128 kbps and 13% at 320 kbps. Single combinations took up to twice as long as the fastest. Averaged over all 64 combinations, 0.7.0 is about 5% slower than 0.6.2 (2% to 4% by the median).
+
 Two consequences when comparing builds on the original ESP32:
 
-- Reflashing the same image repeats its timing to within 0.1%, so one build per version cannot tell a decoder change from a layout change. Differences of several percent between two firmware images (up to about 7% for stereo, and far more for low-rate mono streams) can be layout alone.
+- Reflashing the same image repeats its timing to within 0.1%, so one build per version cannot tell a decoder change from a layout change. Differences of several percent between two firmware images (up to about 7% for stereo without PSRAM, 25% with it, and far more for low-rate mono streams) can be layout alone.
 - To compare two decoder versions, build each several times with the code shifted, for example by adding a padding function of varying size to the application, and compare the averages. Or measure with the library in IRAM, which takes away the cache but costs about 37 KB of IRAM.
 
 The ESP32-S3 and ESP32-P4 numbers above also come from single builds. Their layout sensitivity has not been measured here, so read small differences between their builds with the same care.
