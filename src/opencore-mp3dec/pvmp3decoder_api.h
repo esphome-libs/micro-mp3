@@ -235,8 +235,9 @@ extern "C"
         /*
          * microMP3 ADDITION. INPUT:
          * Channels to output: 1 mixes stereo to mono, 2 copies mono to both
-         * channels, 0 outputs what the stream has. Must not change while a
-         * stream is decoded.
+         * channels, 0 outputs what the stream has. The same value goes to
+         * pvmp3_decoderMemRequirements() and pvmp3_InitDecoder(), and it must
+         * not change after that: with 1 there is less memory.
          */
         int32     outputChannels;
 

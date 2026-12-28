@@ -524,7 +524,7 @@ static ERROR_CODE l12_drop(tmp3dec_file *pVars)
 {
     l12_restore_reservoir(pVars);
 
-    for (int32 ch = 0; ch < CHAN; ch++)
+    for (int32 ch = 0; ch < pVars->historyChannels; ch++)
     {
         tmp3dec_chan *pCh = &pVars->perChan[ch];
         pv_memset(pCh->circ_buffer, 0, sizeof(pCh->circ_buffer));
@@ -547,7 +547,7 @@ static ERROR_CODE l12_end(tmp3dec_file *pVars, uint32 frame_end, bool mute)
          * trusted. Output silence and clear the filterbank history, as the
          * Layer III path does for a bad frame.
          */
-        for (int32 ch = 0; ch < CHAN; ch++)
+        for (int32 ch = 0; ch < pVars->historyChannels; ch++)
         {
             tmp3dec_chan *pCh = &pVars->perChan[ch];
             pv_memset(pCh->circ_buffer, 0, sizeof(pCh->circ_buffer));
@@ -725,7 +725,7 @@ ERROR_CODE pvmp3_decode_layer2(tPVMP3DecoderExternal *pExt,
         {
             for (int32 ch = 0; ch < nch; ch++)
             {
-                int32 *out = &pVars->perChan[ch].work_buf_int32[sb * L12_BLOCK_STEPS];
+                int32 *out = &pvmp3_channel_lines(pVars, ch)[sb * L12_BLOCK_STEPS];
                 const l2_quant_class *qc = quant[ch][sb];
                 if (!qc)
                 {
@@ -762,13 +762,13 @@ ERROR_CODE pvmp3_decode_layer2(tPVMP3DecoderExternal *pExt,
 
         if (pVars->synthChannels < nch)
         {
-            pvmp3_downmix(pVars->perChan[0].work_buf_int32, pVars->perChan[1].work_buf_int32,
+            pvmp3_downmix(pvmp3_channel_lines(pVars, 0), pvmp3_channel_lines(pVars, 1),
                           used * L12_BLOCK_STEPS);
         }
 
         for (int32 ch = 0; ch < pVars->synthChannels; ch++)
         {
-            pv_memset(&pVars->perChan[ch].work_buf_int32[used * L12_BLOCK_STEPS],
+            pv_memset(&pvmp3_channel_lines(pVars, ch)[used * L12_BLOCK_STEPS],
                       0,
                       (SUBBANDS_NUMBER - used) * L12_BLOCK_STEPS * sizeof(int32));
             if (block == 0)
@@ -866,7 +866,7 @@ ERROR_CODE pvmp3_decode_layer1(tPVMP3DecoderExternal *pExt,
     {
         for (int32 ch = 0; ch < nch; ch++)
         {
-            int32 *out = &pVars->perChan[ch].work_buf_int32[sb * L12_BLOCK_STEPS];
+            int32 *out = &pvmp3_channel_lines(pVars, ch)[sb * L12_BLOCK_STEPS];
             uint32 nb = bits[ch][sb];
             if (!nb)
             {
@@ -892,7 +892,7 @@ ERROR_CODE pvmp3_decode_layer1(tPVMP3DecoderExternal *pExt,
 
     if (pVars->synthChannels < nch)
     {
-        pvmp3_downmix(pVars->perChan[0].work_buf_int32, pVars->perChan[1].work_buf_int32,
+        pvmp3_downmix(pvmp3_channel_lines(pVars, 0), pvmp3_channel_lines(pVars, 1),
                       SUBBANDS_NUMBER * L12_BLOCK_STEPS);
     }
 

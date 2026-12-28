@@ -98,7 +98,6 @@ extern "C"
             int32       Scratch_mem[198]; /* worst case = 3 * widest short band (192-126, MPEG1 48 kHz) */
             int16       stepBuffer[SUBBANDS_NUMBER * CHAN]; /* one time step, all channels interleaved */
         };
-        tmp3dec_chan    perChan[CHAN];
         mp3ScaleFactors scaleFactors[CHAN];
         mp3SideInfo     sideInfo;
         tmp3Bits        mainDataStream;
@@ -137,7 +136,32 @@ extern "C"
          */
         int32           monoHistory;
         int32           monoOverlap;
+        /* microMP3 ADDITION: channels with a history, 1 when made for mono output */
+        int32           historyChannels;
+        /*
+         * microMP3 CHANGE: a decoder made for mono output keeps no filterbank
+         * history for the right channel, whose lines are mixed into the left
+         * one's, and is allocated without it (pvmp3_decoderMemRequirements()).
+         * perChan[LEFT] and mono.left are the same; perChan[RIGHT] must not be
+         * used then. Last, so that the memory can end early.
+         */
+        union
+        {
+            tmp3dec_chan perChan[CHAN];
+            struct
+            {
+                tmp3dec_chan left;
+                int32        right_lines[SUBBANDS_NUMBER*FILTERBANK_BANDS];
+            } mono;
+        };
     } tmp3dec_file;
+
+    /* microMP3 ADDITION: a channel's spectral lines, or its subband samples */
+    static inline int32 *pvmp3_channel_lines(tmp3dec_file *pVars, int32 ch)
+    {
+        return (ch < pVars->historyChannels) ? pVars->perChan[ch].work_buf_int32
+                                             : pVars->mono.right_lines;
+    }
 
 
 #ifdef __cplusplus

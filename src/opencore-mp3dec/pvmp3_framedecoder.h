@@ -98,7 +98,7 @@ extern "C"
     /* microMP3: room for one time step, valid until the next frame is decoded */
     int16 *pvmp3_stepBuffer(void *pMem);
 
-    uint32 pvmp3_decoderMemRequirements(void);
+    uint32 pvmp3_decoderMemRequirements(int32 outputChannels);
 
     void pvmp3_InitDecoder(tPVMP3DecoderExternal *pExt,
                            void  *pMem);

@@ -25,6 +25,7 @@
 #include "pvmp3_audio_type_defs.h"
 #include "pvmp3_dec_defs.h"
 #include "mp3_mem_funcs.h"
+#include "pvmp3_imdct_synth.h"
 #include "s_tmp3dec_chan.h"
 
 /* left = (left + right) / 2, each halved first so that the sum cannot overflow */
@@ -48,9 +49,7 @@ static inline bool pvmp3_same_transform(const granuleInfo *left, const granuleIn
 
 /*
  * A granule whose channels need different transforms is halved before them and
- * added up after them, IMDCT output and overlap both. The left channel's
- * overlap is the mix's. The right one's is zero between granules, so what it
- * holds here is this granule's alone.
+ * added up after them, IMDCT output and overlap both.
  */
 static inline void pvmp3_downmix_halve(int32 *lines, int32 count)
 {
@@ -60,25 +59,47 @@ static inline void pvmp3_downmix_halve(int32 *lines, int32 count)
     }
 }
 
-static inline void pvmp3_downmix_add_transformed(tmp3dec_chan *left, tmp3dec_chan *right)
+/*
+ * Transform the right channel's lines and add them to the left channel, which is
+ * transformed already. The right channel has no overlap of its own: it goes two
+ * subbands at a time (the fewest pvmp3_imdct_synth() does, and an even number, as
+ * it treats odd subbands differently) through one that starts at zero.
+ */
+static inline void pvmp3_downmix_imdct(tmp3dec_chan *left,
+                                       int32 *right_lines,
+                                       uint32 blk_type,
+                                       int16 mx_band,
+                                       int32 used_freq_lines,
+                                       int32 *Scratch_mem)
 {
-    int32 overlap = right->overlap_bands * FILTERBANK_BANDS;
+    const int32 pair = 2 * FILTERBANK_BANDS;
+    int32 *overlap = &Scratch_mem[pair];    /* the transform uses what is below */
+    int32 bands = used_freq_lines + 2;
 
-    for (int32 i = 0; i < SUBBANDS_NUMBER * FILTERBANK_BANDS; i++)
+    if (bands > SUBBANDS_NUMBER)
     {
-        left->work_buf_int32[i] += right->work_buf_int32[i];
+        bands = SUBBANDS_NUMBER;
     }
-    for (int32 i = 0; i < overlap; i++)
-    {
-        left->overlap[i] += right->overlap[i];
-    }
-    pv_memset(right->overlap, 0, overlap * sizeof(right->overlap[0]));
 
-    if (left->overlap_bands < right->overlap_bands)
+    for (int32 band = 0; band < bands; band += 2)
     {
-        left->overlap_bands = right->overlap_bands;
+        int32 first = band * FILTERBANK_BANDS;
+        int32 overlap_bands = 0;
+
+        pv_memset(overlap, 0, pair * sizeof(*overlap));
+        pvmp3_imdct_synth(&right_lines[first], overlap, &overlap_bands, blk_type,
+                          (band < mx_band) ? 2 : 0, 0, Scratch_mem);
+        for (int32 i = 0; i < pair; i++)
+        {
+            left->work_buf_int32[first + i] += right_lines[first + i];
+            left->overlap[first + i]        += overlap[i];
+        }
     }
-    right->overlap_bands = 0;
+
+    if (left->overlap_bands < bands)
+    {
+        left->overlap_bands = bands;
+    }
 }
 
 #endif

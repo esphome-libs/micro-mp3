@@ -423,7 +423,7 @@ void pvmp3_mpeg2_stereo_proc(int32 xr[SUBBANDS_NUMBER*FILTERBANK_BANDS],
                             (scalefac_R->s[j][12]) = (scalefac_R->s[j][11]);
                             scalefac_IIP_buffer[36 + j] = scalefac_IIP_buffer[33 + j];   /* legal/illegal in sfb 12 same as in sfb 11 */
                         }
-                        else if (sfbTemp == sfb)
+                        else if (sfbTemp == 12)     /* microMP3 FIX: was sfb, never 12 here */
                             /* only sfb 12 in intensity mode, use factors corresponding to is_pos[12] == 0 */
                         {
                             (scalefac_R->s[j][12]) = 0;

@@ -283,7 +283,7 @@ Mp3Result Mp3Decoder::initialize() {
     // A buffer allocated by an earlier call that failed on the other is kept,
     // so a retry allocates only what is missing
     if (!this->decoder_memory_) {
-        this->decoder_memory_ = mp3_malloc(pvmp3_decoderMemRequirements());
+        this->decoder_memory_ = mp3_malloc(pvmp3_decoderMemRequirements(this->requested_channels_));
         if (!this->decoder_memory_) {
             return MP3_ALLOCATION_FAILED;
         }
@@ -313,6 +313,7 @@ void Mp3Decoder::init_codec() {
     ext.equalizerType = flat;
     ext.crcEnabled = 0;
     ext.outputFrameSize = 0;
+    ext.outputChannels = this->requested_channels_;
 
     pvmp3_InitDecoder(&ext, this->decoder_memory_);
 }

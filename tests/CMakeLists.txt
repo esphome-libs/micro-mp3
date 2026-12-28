@@ -44,7 +44,7 @@ get_directory_property(MICRO_MP3_PROJECT_VERSION
     DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/.. DEFINITION micro_mp3_VERSION)
 target_compile_definitions(test_mp3_decoder PRIVATE
     MICRO_MP3_PROJECT_VERSION="${MICRO_MP3_PROJECT_VERSION}")
-target_compile_options(test_mp3_decoder PRIVATE
+set(TEST_WARNINGS
     -Wall
     -Wextra
     -Wshadow
@@ -58,6 +58,13 @@ target_compile_options(test_mp3_decoder PRIVATE
     -Wold-style-cast
     $<$<BOOL:${ENABLE_WERROR}>:-Werror>
 )
+target_compile_options(test_mp3_decoder PRIVATE ${TEST_WARNINGS})
+
+# Calls the OpenCore fork directly, for a case no fixture has
+add_executable(test_intensity_stereo test_intensity_stereo.cpp)
+target_link_libraries(test_intensity_stereo PRIVATE micro_mp3)
+target_include_directories(test_intensity_stereo SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_compile_options(test_intensity_stereo PRIVATE ${TEST_WARNINGS})
 
 # Test fixtures are checked in; regenerate with generate_test_data.sh if the
 # fixture set needs to change (requires ffmpeg with libmp3lame).
@@ -93,6 +100,8 @@ add_test(NAME symbol_prefix
          COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIBRARY=$<TARGET_FILE:micro_mp3>
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_prefix.cmake)
 
+add_test(NAME intensity_stereo COMMAND test_intensity_stereo)
+
 set(DECODER_TESTS
     version
     free_format_patterns
@@ -117,6 +126,7 @@ set(DECODER_TESTS
     track_length
     vbri_header
     output_channels
+    mono_damaged_frames
     hidden_channel_change
     crc_validation
     equalizer_presets
