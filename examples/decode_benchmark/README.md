@@ -64,38 +64,38 @@ Navigate to **Component config → microMP3 Decoder** to adjust:
 Each iteration tests all three clips with 1, 2, 3, and 4 concurrent tasks, followed by a summary:
 
 ```text
-I (951) DECODE_BENCH: === ESP32 MP3 Decode Benchmark ===
-I (951) DECODE_BENCH: Audio: 30s Beethoven Symphony No. 3 (from 1:00), 48kHz stereo
-I (961) DECODE_BENCH:   MP3 64kbps:  240744 bytes
-I (961) DECODE_BENCH:   MP3 128kbps: 481128 bytes
-I (971) DECODE_BENCH:   MP3 320kbps: 1202280 bytes
-I (971) DECODE_BENCH: Free heap: 8718392 bytes
-I (981) DECODE_BENCH: Free PSRAM: 8386156 bytes
-I (981) DECODE_BENCH: Free Internal: 332236 bytes
-I (981) DECODE_BENCH: Concurrent decode test: up to 4 independent tasks
+I (1230) DECODE_BENCH: === ESP32 MP3 Decode Benchmark ===
+I (1230) DECODE_BENCH: Audio: 30s Beethoven Symphony No. 3 (from 1:00), 48kHz stereo
+I (1240) DECODE_BENCH:   MP3 64kbps:  240744 bytes
+I (1240) DECODE_BENCH:   MP3 128kbps: 481128 bytes
+I (1250) DECODE_BENCH:   MP3 320kbps: 1202280 bytes
+I (1250) DECODE_BENCH: Free heap: 17106868 bytes
+I (1260) DECODE_BENCH: Free PSRAM: 16774632 bytes
+I (1260) DECODE_BENCH: Free Internal: 332236 bytes
+I (1270) DECODE_BENCH: Concurrent decode test: up to 4 independent tasks
 
-I (1001) DECODE_BENCH: --- MP3 64kbps (48kHz stereo) - 1 concurrent task ---
-I (1011) DECODE_BENCH: Task 0 starting MP3 decode on core 0...
-I (2371) DECODE_BENCH: Task 0 finished (1363 ms)
-I (2371) DECODE_BENCH: Task 0: Frame (us): min=1013 max=2002 avg=1085.2 sd=42.3 (n=1251)
-I (2381) DECODE_BENCH: Task 0: Total: 1363 ms (setup: 0 ms, decode: 1362 ms), 30.0s audio, RTF: 0.045 (22.0x), decode RTF: 0.045 (22.0x), 48000 Hz, 2 ch, 64 kbps, core 0
-I (2391) DECODE_BENCH: Task 0: Decoder footprint: 27660 bytes (internal: 0, PSRAM: 27660) (decoder state + PCM buffer)
-
-...
-
-I (11111) DECODE_BENCH: --- Summary (MP3 64kbps (48kHz stereo)) ---
-I (11121) DECODE_BENCH:   1 task:     1368 ms
-I (11121) DECODE_BENCH:   2 tasks:    1467 ms
-I (11121) DECODE_BENCH:   3 tasks:    3056 ms
-I (11131) DECODE_BENCH:   4 tasks:    3968 ms
+I (1280) DECODE_BENCH: --- MP3 64kbps (48kHz stereo) - 1 concurrent task ---
+I (1290) DECODE_BENCH: Task 0 starting MP3 decode on core 0...
+I (2660) DECODE_BENCH: Task 0 finished (1369 ms)
+I (2660) DECODE_BENCH: Task 0: Frame (us): min=1015 max=2052 avg=1090.0 sd=43.1 (n=1251)
+I (2660) DECODE_BENCH: Task 0: Total: 1369 ms (setup: 0 ms, decode: 1368 ms), 30.0s audio, RTF: 0.046 (21.9x), decode RTF: 0.046 (21.9x), 48000 Hz, 2 ch, 64 kbps, core 0
+I (2680) DECODE_BENCH: Task 0: Decoder footprint: 27660 bytes (internal: 0, PSRAM: 27660) (decoder state + PCM buffer)
 
 ...
 
-I (38621) DECODE_BENCH: All decodes successful: YES
-I (38631) DECODE_BENCH: Free heap: 8718084 bytes
-I (38631) DECODE_BENCH: Min free heap ever:     8584628 bytes
-I (38641) DECODE_BENCH: Min free internal ever: 309112 bytes
-I (38641) DECODE_BENCH: Min free PSRAM ever:    8275516 bytes
+I (11410) DECODE_BENCH: --- Summary (MP3 64kbps (48kHz stereo)) ---
+I (11420) DECODE_BENCH:   1 task:     1374 ms
+I (11420) DECODE_BENCH:   2 tasks:    1475 ms
+I (11430) DECODE_BENCH:   3 tasks:    3072 ms
+I (11430) DECODE_BENCH:   4 tasks:    3958 ms
+
+...
+
+I (38900) DECODE_BENCH: All decodes successful: YES
+I (38910) DECODE_BENCH: Free heap: 17106560 bytes
+I (38910) DECODE_BENCH: Min free heap ever:     16973104 bytes
+I (38920) DECODE_BENCH: Min free internal ever: 309112 bytes
+I (38920) DECODE_BENCH: Min free PSRAM ever:    16663992 bytes
 ```
 
 The MP3 header probe is a few-byte parse, so `setup` is effectively 0 ms and `decode RTF` tracks the overall RTF; the split is reported for parity with the other codec benchmarks. The decoder footprint lands entirely in PSRAM here because decoder state defaults to PSRAM and `MALLOC_CAP_DEFAULT` resolves to PSRAM under this configuration; it is reported only for single-task runs.
@@ -113,7 +113,7 @@ The MP3 header probe is a few-byte parse, so `setup` is effectively 0 ms and `de
 
 ### Performance Scaling
 
-The benchmark shows how performance scales with concurrent tasks. Each stream decodes on a single thread; concurrency comes from running independent decoder instances, one per task. The numbers below were measured on each board. Wall-clock is from the per-clip summary; per-task RTF is the slowest task in that run.
+The benchmark shows how performance scales with concurrent tasks. Each stream decodes on a single thread; concurrency comes from running independent decoder instances, one per task. The numbers below were measured on each board. All are for 0.7.0. Wall-clock is from the per-clip summary; per-task RTF is the slowest task in that run.
 
 #### ESP32-S3 (240 MHz, octal PSRAM)
 
@@ -121,30 +121,30 @@ The benchmark shows how performance scales with concurrent tasks. Each stream de
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 1.4s | 0.045 (22.0x) | Single task on one core |
-| 2 | 1.5s | 0.049 (20.5x) | One task per core |
-| 3 | 3.1s | ~0.101 (9.9x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 4.0s | ~0.132 (7.6x) | Two tasks per core |
+| 1 | 1.4s | 0.046 (21.9x) | Single task on one core |
+| 2 | 1.5s | 0.049 (20.4x) | One task per core |
+| 3 | 3.1s | ~0.102 (9.8x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 4.0s | ~0.131 (7.6x) | Two tasks per core |
 
 **MP3 128kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 1.7s | 0.056 (17.9x) | Single task on one core |
-| 2 | 1.9s | 0.062 (16.2x) | One task per core |
-| 3 | 3.9s | ~0.128 (7.8x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 4.9s | ~0.162 (6.2x) | Two tasks per core |
+| 1 | 1.7s | 0.056 (17.8x) | Single task on one core |
+| 2 | 1.9s | 0.062 (16.3x) | One task per core |
+| 3 | 3.8s | ~0.128 (7.8x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 4.9s | ~0.161 (6.2x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 2.0s | 0.066 (15.1x) | Single task on one core |
+| 1 | 2.0s | 0.067 (15.0x) | Single task on one core |
 | 2 | 2.2s | 0.074 (13.5x) | One task per core |
-| 3 | 4.7s | ~0.155 (6.5x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 5.8s | ~0.192 (5.2x) | Two tasks per core |
+| 3 | 4.7s | ~0.155 (6.4x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 5.8s | ~0.191 (5.2x) | Two tasks per core |
 
-With 2 tasks (one per core), combined throughput nearly doubles while wall-clock time only grows ~7-12%. The 3- and 4-task cases are slower per task because tasks share a core: the contention shows up as large standard deviations and high max frame times. Higher bitrates cost more per frame, with 320kbps running roughly 45% slower per frame than 64kbps.
+With 2 tasks (one per core), combined throughput nearly doubles while wall-clock time only grows ~7-11%. The 3- and 4-task cases are slower per task because tasks share a core: the contention shows up as large standard deviations and high max frame times. Higher bitrates cost more per frame, with 320kbps running roughly 45% slower per frame than 64kbps.
 
 #### ESP32-P4 (360 MHz, hex PSRAM)
 
@@ -152,28 +152,28 @@ With 2 tasks (one per core), combined throughput nearly doubles while wall-clock
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 1.0s | 0.034 (29.1x) | Single task on one core |
-| 2 | 1.0s | 0.035 (28.9x) | One task per core, ~58x combined |
-| 3 | 2.1s | ~0.069 (14.5x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 2.1s | ~0.071 (14.0x) | Two tasks per core |
+| 1 | 1.0s | 0.034 (29.0x) | Single task on one core |
+| 2 | 1.0s | 0.035 (28.7x) | One task per core, ~57x combined |
+| 3 | 2.1s | ~0.069 (14.4x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 2.1s | ~0.070 (14.2x) | Two tasks per core |
 
 **MP3 128kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 1.3s | 0.042 (23.7x) | Single task on one core |
+| 1 | 1.3s | 0.042 (23.6x) | Single task on one core |
 | 2 | 1.3s | 0.043 (23.4x) | One task per core, ~47x combined |
-| 3 | 2.6s | ~0.085 (11.7x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 2.7s | ~0.091 (11.0x) | Two tasks per core |
+| 3 | 2.6s | ~0.086 (11.7x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 2.8s | ~0.092 (10.8x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 1.5s | 0.051 (19.4x) | Single task on one core |
-| 2 | 1.6s | 0.052 (19.3x) | One task per core, ~39x combined |
-| 3 | 3.1s | ~0.104 (9.6x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 3.7s | ~0.123 (8.2x) | Two tasks per core |
+| 1 | 1.5s | 0.052 (19.4x) | Single task on one core |
+| 2 | 1.6s | 0.052 (19.2x) | One task per core, ~38x combined |
+| 3 | 3.1s | ~0.105 (9.5x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 3.7s | ~0.124 (8.1x) | Two tasks per core |
 
 The P4 decodes about 1.3x faster per stream than the S3 and scales nearly linearly to two tasks (one per core), where the second stream barely moves wall-clock time, before bus contention shows up at three and four.
 
@@ -181,7 +181,7 @@ The P4 decodes about 1.3x faster per stream than the S3 and scales nearly linear
 
 Measured on an ESP32 (rev v1.0) with flash at 80 MHz in DIO mode and PSRAM at 80 MHz, as `sdkconfig.defaults.esp32` sets.
 
-These tables come from one build of 0.6.2 with a favorable [code placement](#code-placement-on-the-original-esp32). One build of 0.7.0 took 22% to 25% longer for a single task (4.5s, 5.3s and 5.9s at 64, 128 and 320 kbps) and 1% to 8% longer for two to four, most of it from placement.
+The tables give the median of four builds of 0.7.0 that differ only in [where the decoder is in flash](#code-placement-on-the-original-esp32), 4 KB apart, with the range in parentheses.
 
 This chip is older than revision 3, so the build needs ESP-IDF's PSRAM cache workaround, which is on by default. With it, the Xtensa polyphase window (`pvmp3_polyphase_filter_window_xtensa.S`) fences each of its stores, and GCC those of the C++ code. A build for revision 3 and later only (`CONFIG_ESP32_REV_MIN_3=y`) turns the workaround off and needs no fences.
 
@@ -191,46 +191,46 @@ ESP-IDF requires 80 MHz flash before it allows 80 MHz PSRAM (at 40 MHz flash, `C
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 3.6s | 0.120 (8.4x) | Single task on one core |
-| 2 | 9.0s | ~0.298 (3.4x) | One task per core |
-| 3 | 14.2s | ~0.471 (2.1x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 19.9s | ~0.664 (1.5x) | Two tasks per core |
+| 1 | 4.0s (3.6s to 4.6s) | 0.134 (7.4x) | Single task on one core |
+| 2 | 9.0s (8.7s to 9.6s) | ~0.300 (3.3x) | One task per core |
+| 3 | 14.5s (14.3s to 15.3s) | ~0.484 (2.1x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 20.3s (20.2s to 21.7s) | ~0.677 (1.5x) | Two tasks per core |
 
 **MP3 128kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 4.3s | 0.142 (7.0x) | Single task on one core |
-| 2 | 10.3s | ~0.342 (2.9x) | One task per core |
-| 3 | 16.1s | ~0.535 (1.9x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 22.5s | ~0.749 (1.3x) | Two tasks per core |
+| 1 | 4.8s (4.4s to 5.3s) | 0.159 (6.3x) | Single task on one core |
+| 2 | 10.5s (10.3s to 11.1s) | ~0.351 (2.8x) | One task per core |
+| 3 | 16.6s (16.4s to 17.2s) | ~0.552 (1.8x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 23.4s (22.7s to 24.1s) | ~0.779 (1.3x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 4.9s | 0.162 (6.2x) | Single task on one core |
-| 2 | 11.5s | ~0.383 (2.6x) | One task per core |
-| 3 | 18.5s | ~0.616 (1.6x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 25.3s | ~0.844 (1.2x) | Two tasks per core |
+| 1 | 5.6s (5.2s to 6.0s) | 0.185 (5.4x) | Single task on one core |
+| 2 | 11.8s (11.7s to 12.2s) | ~0.393 (2.5x) | One task per core |
+| 3 | 18.6s (18.5s to 18.8s) | ~0.621 (1.6x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 25.7s (25.5s to 26.1s) | ~0.858 (1.2x) | Two tasks per core |
 
-A single MP3 stream decodes 6.2x to 8.4x faster than real-time on the ESP32 with PSRAM, depending on bitrate: its PSRAM is quad rather than octal, and one small cache per core serves both code from flash and data in PSRAM. Per-task time grows about 2.4x with two concurrent streams under PSRAM bus contention. Four streams still decode in real time at all three bitrates.
+A single MP3 stream decodes 5.4x to 7.4x faster than real-time on the ESP32 with PSRAM, depending on bitrate: its PSRAM is quad rather than octal, and one small cache per core serves both code from flash and data in PSRAM. Per-task time grows about 2.1x to 2.2x with two concurrent streams under PSRAM bus contention. Four streams still decode in real time at all three bitrates.
 
 ##### Core 0 and core 1
 
-The single task in the tables above runs on core 0. The same task pinned to core 1 takes 45% to 48% less time:
+The single task in the tables above runs on core 0. The same task pinned to core 1 takes 49% to 52% less time:
 
 | Clip | Core 0 | Core 1 |
 | ---- | ------ | ------ |
-| 64kbps | 3.6s, 0.120 (8.4x) | 1.9s, 0.062 (16.2x) |
-| 128kbps | 4.3s, 0.142 (7.0x) | 2.3s, 0.076 (13.1x) |
-| 320kbps | 4.9s, 0.162 (6.2x) | 2.7s, 0.089 (11.2x) |
+| 64kbps | 4.0s (3.6s to 4.6s), 0.134 (7.4x) | 1.9s (1.8s to 2.1s), 0.064 (15.7x) |
+| 128kbps | 4.8s (4.4s to 5.3s), 0.159 (6.3x) | 2.4s (2.3s to 2.6s), 0.080 (12.5x) |
+| 320kbps | 5.6s (5.2s to 6.0s), 0.185 (5.4x) | 2.9s (2.7s to 3.0s), 0.095 (10.5x) |
 
 ESP-IDF maps the first 2 MB of PSRAM through core 0's cache whichever core reads it, so on core 1 the decoder's data and its code no longer compete for one cache. The gain depends on two things that hold in this benchmark: the decoder's memory is in those first 2 MB, and core 0 is idle, leaving its cache to the decoder. An application whose core 0 is mostly idle can gain from decoding on core 1. To repeat the core 1 runs, pin the task to core 1 in `main/decode_benchmark.cpp` and build with `DECODE_BENCH_MAX_CONCURRENT_TASKS=1`.
 
 #### ESP32 without PSRAM (240 MHz, 40 MHz DIO flash)
 
-The same ESP32 (rev v1.0) with PSRAM disabled and flash at 40 MHz in DIO mode, a common setup for plain ESP32 modules. Decoder state and the PCM buffer are in internal RAM (27,660 bytes per stream). To build it, add these settings in a file of their own and list it after the example's defaults:
+The same ESP32 (rev v1.0) with PSRAM disabled and flash at 40 MHz in DIO mode, a common setup for plain ESP32 modules. Decoder state and the PCM buffer are in internal RAM (27,660 bytes per stream). As above, the tables give the median and range of four builds. To build it, add these settings in a file of their own and list it after the example's defaults:
 
 ```text
 CONFIG_SPIRAM=n
@@ -246,30 +246,30 @@ idf.py -B build/esp32-nopsram -DSDKCONFIG=build/esp32-nopsram/sdkconfig "-DSDKCO
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 1.7s | 0.055 (18.2x) | Single task on one core |
-| 2 | 1.7s | 0.055 (18.0x) | One task per core, ~36x combined |
-| 3 | 3.3s | ~0.109 (9.2x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 3.3s | ~0.109 (9.1x) | Two tasks per core |
+| 1 | 1.9s (1.7s to 2.0s) | 0.062 (16.1x) | Single task on one core |
+| 2 | 1.9s (1.7s to 2.1s) | 0.065 (15.4x) | One task per core, ~31x combined |
+| 3 | 3.8s (3.4s to 4.0s) | ~0.125 (8.0x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 3.8s (3.4s to 4.2s) | ~0.127 (7.9x) | Two tasks per core |
 
 **MP3 128kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 2.1s | 0.069 (14.5x) | Single task on one core |
-| 2 | 2.1s | 0.070 (14.4x) | One task per core, ~29x combined |
-| 3 | 4.1s | ~0.136 (7.3x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 4.1s | ~0.137 (7.3x) | Two tasks per core |
+| 1 | 2.3s (2.1s to 2.4s) | 0.077 (13.0x) | Single task on one core |
+| 2 | 2.4s (2.2s to 2.5s) | 0.081 (12.4x) | One task per core, ~25x combined |
+| 3 | 4.6s (4.2s to 4.8s) | ~0.155 (6.5x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 4.7s (4.2s to 4.9s) | ~0.157 (6.4x) | Two tasks per core |
 
 **MP3 320kbps (48kHz stereo)**:
 
 | Tasks | Wall-clock | Per-task RTF | Notes |
 | ----- | ---------- | ------------ | ----- |
-| 1 | 2.5s | 0.084 (11.9x) | Single task on one core |
-| 2 | 2.6s | 0.086 (11.6x) | One task per core, ~23x combined |
-| 3 | 5.0s | ~0.167 (6.0x) | Core 0 has 2 tasks, core 1 has 1 |
-| 4 | 5.0s | ~0.167 (6.0x) | Two tasks per core |
+| 1 | 2.8s (2.7s to 2.9s) | 0.092 (10.8x) | Single task on one core |
+| 2 | 2.9s (2.8s to 3.1s) | 0.097 (10.3x) | One task per core, ~21x combined |
+| 3 | 5.5s (5.4s to 5.7s) | ~0.183 (5.5x) | Core 0 has 2 tasks, core 1 has 1 |
+| 4 | 5.6s (5.4s to 5.8s) | ~0.186 (5.4x) | Two tasks per core |
 
-With nothing in PSRAM the ESP32 decodes 1.9x to 2.2x faster than with it, and two streams (one per core) take only 1-2% more wall-clock time than one, since there is no shared PSRAM bus.
+With nothing in PSRAM the ESP32 decodes 2.0x to 2.2x faster than with it, and two streams (one per core) take only 4-5% more wall-clock time than one, since there is no shared PSRAM bus.
 
 ### Code placement on the original ESP32
 
@@ -277,11 +277,13 @@ On the original ESP32, one small cache per core holds code and read-only data fr
 
 In a test app on the ESP32 above (no PSRAM, 40 MHz DIO flash), shifting the unchanged decoder by 0 to 2 KB in flash changed the decode time by up to 7% for a 128 kbps stereo file and up to 31% for a 64 kbps 22.05 kHz mono file. With the whole library in IRAM, out of the cache's way, the variation was gone. Even the slowest layout used under 5% of one core for the mono file, so this matters for throughput comparisons, not for keeping up with playback.
 
-With the decoder in PSRAM the effect is larger, and where its memory lands matters too. On the same ESP32 (80 MHz flash and PSRAM, core 0), the start of each stereo clip was decoded with the code shifted in 8 steps of 2 KB and the decoder's memory in 8 steps of 2 KB. The median over the memory positions varied with the code position by 24% at 64 kbps, 19% at 128 kbps and 13% at 320 kbps. Single combinations took up to twice as long as the fastest. Averaged over all 64 combinations, 0.7.0 is about 5% slower than 0.6.2 (2% to 4% by the median).
+With the decoder in PSRAM the effect is larger, and where its memory lands matters too. On the same ESP32 (80 MHz flash and PSRAM, core 0), the start of each stereo clip was decoded with the code shifted in 8 steps of 2 KB and the decoder's memory in 8 steps of 2 KB. The median over the memory positions varied with the code position by 24% at 64 kbps, 19% at 128 kbps and 13% at 320 kbps. Single combinations took up to twice as long as the fastest. Four builds of the whole benchmark, 4 KB apart, differed by up to 29% for a single stereo task with PSRAM and 17% without.
+
+Averaged over all 64 combinations, 0.7.0 is about 5% slower than 0.6.2 (2% to 4% by the median).
 
 Two consequences when comparing builds on the original ESP32:
 
-- Reflashing the same image repeats its timing to within 0.1%, so one build per version cannot tell a decoder change from a layout change. Differences of several percent between two firmware images (up to about 7% for stereo without PSRAM, 25% with it, and far more for low-rate mono streams) can be layout alone.
+- Reflashing the same image repeats its timing to within 0.1%, so one build per version cannot tell a decoder change from a layout change. Differences of several percent between two firmware images (up to about 17% for stereo without PSRAM, 29% with it, and more for low-rate mono streams) can be layout alone.
 - To compare two decoder versions, build each several times with the code shifted, for example by adding a padding function of varying size to the application, and compare the averages. Or measure with the library in IRAM, which takes away the cache but costs about 37 KB of IRAM.
 
 The ESP32-S3 and ESP32-P4 numbers above also come from single builds. Their layout sensitivity has not been measured here, so read small differences between their builds with the same care.
