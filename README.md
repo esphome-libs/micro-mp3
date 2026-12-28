@@ -356,6 +356,10 @@ Mono output of the same stereo clips takes about half the time (measured on one 
 
 Total internal allocation: ~22.4KB, or ~16.0KB for `Mp3Decoder(1)` (decoder state + input buffer; ~3.4KB more with free format), made on the first `decode()` and kept until the decoder is destroyed; `reset()` reuses it for the next stream. The PCM output buffer is caller-owned.
 
+**Stack:** a task that only runs the decoder peaks at about 1.5KB for MP3 and 2KB with Layer I or II, measured on the ESP32 and ESP32-S3. That includes the task's own overhead, but not the rest of your task's code, so leave room for that and for the PCM buffer if it is not on the heap.
+
+**Flash:** about 34KB on the ESP32 and ESP32-S3 and 37KB on the ESP32-P4, without the [optional formats](#optional-formats).
+
 ## Testing
 
 The wrapper is covered by a ctest suite (`tests/`) that decodes ffmpeg-generated fixtures and checks output against self-consistent references: the stream-info probe contract, chunked streaming at adversarial chunk sizes, with and without polling calls that carry no input, decode accuracy, reset and reuse, error codes, corrupt-frame recovery, leading-garbage resync, decoding from random start points with no false format, ID3v2 tag skipping, gapless (Xing/LAME) trimming, joined tracks of one format and wrong Xing frame counts, the track length and VBRI headers, mono and stereo output of streams with another channel count, free-format streams (lame `--freeformat` fixtures, and free-format copies of standard streams, which must decode identically), Layer I and II decoding (Layer I and joint stereo Layer II from frames the test builds, since common encoders write neither) and mid-stream layer changes, including back to the same Layer III stream, and output buffers smaller than an MP3 frame, which must give byte-identical output.
