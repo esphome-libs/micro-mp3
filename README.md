@@ -314,37 +314,40 @@ Decoding 48 kHz stereo MP3, single stream (128 kbps clip):
 
 | Chip | Clock | Wall-clock (30s audio) | Per-task RTF | Throughput |
 | ---- | ----- | ---------------------- | ------------ | ---------- |
-| ESP32 (PSRAM), core 0 | 240 MHz | 4.3s | 0.142 | 7.0x real-time |
-| ESP32 (PSRAM), core 1 | 240 MHz | 2.3s | 0.076 | 13.1x real-time |
-| ESP32 (no PSRAM) | 240 MHz | 2.1s | 0.069 | 14.5x real-time |
-| ESP32-S3 | 240 MHz | 1.7s | 0.056 | 17.9x real-time |
-| ESP32-P4 | 360 MHz | 1.3s | 0.042 | 23.7x real-time |
+| ESP32 (PSRAM), core 0 | 240 MHz | 4.8s (4.4s to 5.3s) | 0.159 | 6.3x real-time |
+| ESP32 (PSRAM), core 1 | 240 MHz | 2.4s (2.3s to 2.6s) | 0.080 | 12.5x real-time |
+| ESP32 (no PSRAM) | 240 MHz | 2.3s (2.1s to 2.4s) | 0.077 | 13.0x real-time |
+| ESP32-S3 | 240 MHz | 1.7s | 0.056 | 17.8x real-time |
+| ESP32-P4 | 360 MHz | 1.3s | 0.042 | 23.6x real-time |
 
-With PSRAM, the ESP32 runs flash and PSRAM at 80 MHz (flash in DIO mode); without it, flash runs at 40 MHz in DIO mode (see [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md)). Decoder state stays in PSRAM by default on every target that has it (the measured footprint lands entirely in PSRAM). On the original ESP32, where PSRAM is much slower than internal SRAM, that makes decoding on core 0 about 2x slower than with everything in internal RAM, but a single MP3 stream still decodes about 7x faster than real-time. Core 1 is much faster there while core 0 is idle and the decoder sits in the first 2 MB of PSRAM; see [Core 0 and core 1](examples/decode_benchmark/README.md#core-0-and-core-1). The other rows were measured on core 0. The ESP32-P4 decodes about 1.3x faster per stream than the ESP32-S3. On the ESP32 and ESP32-S3 the polyphase synthesis window, the decoder's largest single cost, is hand-scheduled Xtensa assembly, bit-identical to the C version. In ESP32 builds with PSRAM that support chips before revision 3 (ESP-IDF's PSRAM cache workaround), it fences every store against those chips' PSRAM bug; the ESP32 PSRAM rows were measured on such a chip. Decode cost scales with bitrate: the 320 kbps clip runs roughly 35% (ESP32 with PSRAM) to 50% (ESP32 without PSRAM) slower per frame than the 64 kbps clip.
+With PSRAM, the ESP32 runs flash and PSRAM at 80 MHz (flash in DIO mode); without it, flash runs at 40 MHz in DIO mode (see [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md)). Decoder state stays in PSRAM by default on every target that has it (the measured footprint lands entirely in PSRAM). On the original ESP32, where PSRAM is much slower than internal SRAM, that makes decoding on core 0 about 2x slower than with everything in internal RAM, but a single MP3 stream still decodes about 6x faster than real-time. Core 1 is much faster there while core 0 is idle and the decoder sits in the first 2 MB of PSRAM; see [Core 0 and core 1](examples/decode_benchmark/README.md#core-0-and-core-1). The other rows were measured on core 0. The ESP32-P4 decodes about 1.3x faster per stream than the ESP32-S3. On the ESP32 and ESP32-S3 the polyphase synthesis window, the decoder's largest single cost, is hand-scheduled Xtensa assembly, bit-identical to the C version. In ESP32 builds with PSRAM that support chips before revision 3 (ESP-IDF's PSRAM cache workaround), it fences every store against those chips' PSRAM bug; the ESP32 PSRAM rows were measured on such a chip. Decode cost scales with bitrate: the 320 kbps clip runs roughly 40% (ESP32 with PSRAM) to 50% (ESP32 without PSRAM) slower per frame than the 64 kbps clip.
 
-On the original ESP32, decode time also depends on where the linker places the decoder in flash relative to the rest of the firmware, by several percent for stereo and more for low-rate mono. A change elsewhere in an application can shift it either way with no change to the decoder; see [Code placement on the original ESP32](examples/decode_benchmark/README.md#code-placement-on-the-original-esp32).
+On the original ESP32, decode time also depends on where the linker places the decoder in flash relative to the rest of the firmware, by up to about 30% for stereo with the decoder in PSRAM and 17% without. The ESP32 rows are therefore the median and range of four builds that differ only in that. A change elsewhere in an application can shift it either way with no change to the decoder; see [Code placement on the original ESP32](examples/decode_benchmark/README.md#code-placement-on-the-original-esp32).
 
 The dual-core ESP32-S3 also scales across concurrent streams, each decoder instance on its own task and core (128 kbps clip):
 
 | Concurrent tasks | Wall-clock (30s audio) | Per-task RTF | Throughput |
 | ---------------- | ---------------------- | ------------ | ---------- |
-| 1 | 1.7s | 0.056 | 17.9x real-time |
-| 2 (one per core) | 1.9s | 0.062 | 16.2x real-time each |
-| 3 | 3.9s | 0.128 | 7.8x real-time |
-| 4 | 4.9s | 0.162 | 6.2x real-time |
+| 1 | 1.7s | 0.056 | 17.8x real-time |
+| 2 (one per core) | 1.9s | 0.062 | 16.3x real-time each |
+| 3 | 3.8s | 0.128 | 7.8x real-time |
+| 4 | 4.9s | 0.161 | 6.2x real-time |
 
 Each stream decodes on a single thread. Running a second stream on the other core barely raises wall-clock time (1.9s against 1.7s) while nearly doubling combined throughput, but the two cores share one PSRAM bus, so adding a third and fourth task slows every task under contention. See [examples/decode_benchmark/README.md](examples/decode_benchmark/README.md) for per-frame timing statistics across all three bitrates, the test clip details, and instructions for running your own benchmark.
 
-Mono output of the same stereo clips takes about half the time (measured on one build each, decoder in PSRAM, core 0):
+Mono output of the same stereo clips takes about half to two thirds of the time (decoder in PSRAM, core 0). The ESP32 rows give the range over several builds, the others are from one build each:
 
 | Chip | Clip | Stereo output | Mono output |
 | ---- | ---- | ------------- | ----------- |
-| ESP32-S3 | 64 kbps | 1.37s | 0.70s |
-| ESP32-S3 | 128 kbps | 1.68s | 0.91s |
-| ESP32-S3 | 320 kbps | 1.99s | 1.31s |
-| ESP32 (PSRAM) | 64 kbps | 3.8s | 1.8s |
-| ESP32 (PSRAM) | 128 kbps | 4.5s | 2.3s |
-| ESP32 (PSRAM) | 320 kbps | 5.2s | 3.3s |
+| ESP32-S3 | 64 kbps | 1.37s | 0.71s |
+| ESP32-S3 | 128 kbps | 1.69s | 0.92s |
+| ESP32-S3 | 320 kbps | 2.00s | 1.31s |
+| ESP32-P4 | 64 kbps | 1.03s | 0.55s |
+| ESP32-P4 | 128 kbps | 1.27s | 0.71s |
+| ESP32-P4 | 320 kbps | 1.55s | 1.05s |
+| ESP32 (PSRAM) | 64 kbps | 3.6s to 4.6s | 1.8s to 2.2s |
+| ESP32 (PSRAM) | 128 kbps | 4.4s to 5.3s | 2.3s to 2.6s |
+| ESP32 (PSRAM) | 320 kbps | 5.2s to 6.0s | 3.3s to 3.4s |
 
 ## Memory Usage
 
